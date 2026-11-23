@@ -45,217 +45,252 @@ Developer / AI Coding Agent
 
 ---
 
-## 2. Design System & UX Standards
+## 2. Tech Stack & Architecture
 
-ChangeGuard is engineered with a **Light-Mode-Only** enterprise developer infrastructure aesthetic, drawing inspiration from high-reliability platforms like Linear, Stripe, and Vercel:
-
-* **Background**: `#F8F9FB`
-* **Surfaces**: `#FFFFFF` (Primary), `#F4F5F7` (Secondary Subtle)
-* **Borders**: `#E4E7EC` (Subtle), `#D0D5DD` (Strong)
-* **Brand Primary**: `#2563EB` (ChangeGuard Blue)
-* **Semantic Risk Tokens**:
-  * **LOW**: Green (`#16A34A` / `bg-emerald-50`)
-  * **MEDIUM**: Amber (`#D97706` / `bg-amber-50`)
-  * **HIGH**: Orange (`#EA580C` / `bg-orange-50`)
-  * **CRITICAL**: Red (`#DC2626` / `bg-rose-50`)
-* **Typography**: Clean sans-serif (`Inter`) with monospace (`JetBrains Mono`) for commits, hashes, latencies, error percentages, and SQL DDL diffs.
-
----
-
-## 3. Tech Stack
-
-* **Framework**: React 18 + TypeScript (Strict)
-* **Build Tooling**: Vite 6
-* **Styling**: Tailwind CSS 3
-* **Routing**: React Router DOM v6
-* **Visualizations & Charts**: Recharts
-* **Icons**: Lucide React
-* **State & Simulation Engine**: React Context + Service Layer Architecture
-
----
-
-## 4. Project Structure
+### Full-Stack Architecture
+* **Frontend**: React 18, TypeScript (Strict), Vite 6, Tailwind CSS 3, Recharts, Lucide React
+* **Backend**: Fastify 5, TypeScript, Node.js v22, `@fastify/jwt`, `@fastify/cors`, `@fastify/rate-limit`, `bcryptjs`
+* **Database**: MongoDB Atlas (`mongodb` driver v7.7.0) with an automated in-memory resilient fallback
+* **API Protocol**: REST (`/api/v1`) with JSON envelope unwrapping, Bearer JWT authentication, and RFC-compliant payload serialization
+* **Architecture Pattern**: Dual-Mode Architecture (Seamless switching between **Live API Mode** and **Demo Mode**)
 
 ```
-src/
-├── components/
-│   ├── layout/            # AppShell, Sidebar, Topbar, Breadcrumbs, CommandPalette, NotificationCenter
-│   ├── common/            # Badge, RiskBadge, StatusBadge, Button, Modal, ConfirmDialog, Tabs, SearchInput, Skeleton
-│   ├── dashboard/         # MetricCard, AttentionPanel, DeploymentSafetyChart, HealthOverview, ActiveRolloutsTable, RecentChangesList
-│   ├── changes/           # ChangeTable, ChangeFilters, RiskScorePanel, RiskFactorsList, ChangeGuardAnalysis, ChangeImpactView, DiffViewer, HistoricalSimilarity, ReleasePolicyCard
-│   ├── deployments/       # DeploymentTable, RolloutProgressBar, TelemetryCards, VerificationSignals, DeploymentTimeline, DeploymentActions, LiveTelemetryChart, SimulateFailureBanner
-│   ├── services/          # ServiceTable, ServiceDependencies
-│   ├── incidents/         # IncidentTable
-│   ├── graph/             # ImpactGraph, GraphInspector
-│   ├── policies/          # PolicyCard, PolicyEditorModal
-│   ├── analytics/         # DoraMetricsRow, AnalyticsCharts
-│   ├── integrations/      # IntegrationCard, IntegrationConfigModal
-│   └── settings/          # SettingsLayout
-├── pages/
-│   ├── Dashboard/         # Command center overview & KPI summary
-│   ├── Changes/           # Ingested changes list & filters
-│   ├── ChangeDetail/      # Deep change risk analysis, AST diff, blast radius & release policy
-│   ├── Deployments/       # Active and past canary delivery pipelines
-│   ├── DeploymentDetail/  # Production Control Room with live telemetry & autonomous actions
-│   ├── Services/          # Microservice catalog & reliability SLAs
-│   ├── ServiceDetail/     # Topology, dependencies & incident history
-│   ├── Incidents/         # Real-time incidents & postmortems
-│   ├── IncidentDetail/    # Root-cause analysis, mitigation timeline & linked entities
-│   ├── ImpactGraph/       # Interactive SVG multi-tier blast radius dependency graph
-│   ├── Policies/          # Production safety policies & interactive rule editor
-│   ├── Analytics/         # DORA metrics, risk calibration & service failure rates
-│   ├── Integrations/      # GitHub, Kubernetes, Argo Rollouts, Prometheus, OTel, Slack
-│   ├── AuditLog/          # Immutable trace of operator and autonomous controller actions
-│   └── Settings/          # General, Team & RBAC, Security, Environments, Notifications, AI
-├── context/
-│   └── SimulationContext.tsx # Live demo state manager (error injection, pause, promote, rollback, audit trail)
-├── data/                  # Strongly typed mock datasets
-├── services/              # Clean API abstraction layer (ready for REST/gRPC backend replacement)
-├── types/                 # TypeScript interfaces for all domain models
-├── hooks/                 # Custom reusable data hooks
-├── utils/                 # Formatters, color mappers, and Tailwind class merge utilities
-├── routes/
-│   └── AppRoutes.tsx      # Application routing matrix
-├── App.tsx
-└── main.tsx
+┌─────────────────────────────────────────────────────────────┐
+│                    React + Vite Frontend                    │
+│    (http://localhost:5173 - Mode: Live API / Demo Mode)     │
+└───────────────┬─────────────────────────────▲───────────────┘
+                │                             │
+    HTTP Requests (JWT Auth)         Live State Updates
+                │                             │
+┌───────────────▼─────────────────────────────┴───────────────┐
+│                    Fastify Core API Server                  │
+│             (http://localhost:3000/api/v1)                  │
+└───────────────┬─────────────────────────────▲───────────────┘
+                │                             │
+         MQL Driver Queries             Change Events
+                │                             │
+┌───────────────▼─────────────────────────────┴───────────────┐
+│               MongoDB Atlas (or In-Memory Fallback)         │
+│  (users, changes, deployments, services, policies, etc.)    │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 5. Complete Application Route Matrix
+## 3. Project Status & Live Integration Matrix
 
-| Route | Description |
-|---|---|
-| `/dashboard` | Executive command center with KPI row, 30-day velocity chart, and critical attention alert |
-| `/changes` | Software changes list with filters (Pull Requests, Commits, Infra, AI-Generated, Blocked) |
-| `/changes/:id` | Change intelligence with 78/100 risk score, DDL diff viewer, blast radius, and policy recommendation |
-| `/deployments` | Progressive delivery pipelines (Active, Completed, Rolled Back, Failed) |
-| `/deployments/:id` | Production Control Room with live canary stages (5%→25%→50%→100%), telemetry charts, and actions |
-| `/services` | Microservice catalog with uptime SLAs, owners, and active deployment states |
-| `/services/:id` | Service deep dive with upstream callers, downstream databases, and incident history |
-| `/incidents` | Production incidents, containment status, and blast radius metrics |
-| `/incidents/:id` | Incident postmortem with root cause analysis, timeline, and linked PR/Deployment entities |
-| `/impact-graph` | Interactive topology graph with node inspector and high-risk propagation highlight |
-| `/policies` | Release guardrail policies and interactive rule threshold editor modal |
-| `/analytics` | DORA metrics (Deployment frequency, MTTR, MTTD, CFR) and risk score calibration |
-| `/integrations` | Connector status & configuration for GitHub, Argo Rollouts, Kubernetes, Prometheus, Slack |
-| `/audit-log` | Comprehensive audit trail of all manual signoffs and autonomous safety enforcements |
-| `/settings/general` | Organization identity, default environment, and light theme configuration |
-| `/settings/team` | Team members and role-based access control (Admin, Platform Eng, SRE, Developer) |
-| `/settings/security` | Single Sign-On (SAML/Okta), two-person approval gates, and API key management |
-| `/settings/environments` | Kubernetes cluster bindings (Production, Staging, Dev) |
-| `/settings/notifications`| Notification rules and webhook dispatch toggles |
-| `/settings/ai` | Risk engine heuristics, similarity embedding models, and zero-data-retention isolation |
+ChangeGuard supports two independent data-source modes controlled by the `Topbar` toggle or `VITE_DATA_SOURCE`:
+1. **Live API Mode (`VITE_DATA_SOURCE=live`)**: Connects directly to Fastify `:3000` and MongoDB Atlas. Errors surface with retry banners; **no silent mock fallbacks**.
+2. **Demo Mode (`VITE_DATA_SOURCE=demo`)**: Uses client-side `SimulationContext` and mock fixtures without firing network calls.
 
----
+### Integration Status by Module
 
-## 6. Team Major Project Module Ownership
-
-To cleanly divide development among team members, the architecture is separated into 5 clear domains sharing a unified type and service contract:
-
-### 👤 Member 1 — Application Shell, Dashboard & Global Experience
-* **Modules**: `src/components/layout/*`, `src/pages/Dashboard/*`, `src/context/*`, `src/components/common/*`
-* **Key Deliverables**: App shell, Command Palette (`Ctrl+K`/`Cmd+K`), notification center, global breadcrumbs, top-level KPI metrics, and 30-day velocity visualization.
-
-### 👤 Member 2 — Change Intelligence & Release Policy Engine
-* **Modules**: `src/pages/Changes/*`, `src/pages/ChangeDetail/*`, `src/components/changes/*`, `src/services/changes.service.ts`
-* **Key Deliverables**: PR ingestion view, 0-100 deterministic risk scoring, granular risk factors, code AST diff viewer with database DDL warnings, historical similarity matching, and recommended canary release policies.
-
-### 👤 Member 3 — Progressive Delivery & Deployment Control Room
-* **Modules**: `src/pages/Deployments/*`, `src/pages/DeploymentDetail/*`, `src/components/deployments/*`, `src/services/deployments.service.ts`
-* **Key Deliverables**: Production Control Room, live canary progression (5%→25%→50%→100%), real-time telemetry threshold verification charts, and operator action dialogs (Promote, Pause, Rollback, Abort).
-
-### 👤 Member 4 — Reliability Engineering, Topology & Incidents
-* **Modules**: `src/pages/Services/*`, `src/pages/Incidents/*`, `src/pages/ImpactGraph/*`, `src/components/graph/*`, `src/components/services/*`, `src/components/incidents/*`
-* **Key Deliverables**: Interactive SVG service topology graph with real-time risk propagation, microservice registry, and incident root cause analysis postmortems.
-
-### 👤 Member 5 — Platform Governance, Policies, Integrations & Audit
-* **Modules**: `src/pages/Policies/*`, `src/pages/Analytics/*`, `src/pages/Integrations/*`, `src/pages/AuditLog/*`, `src/pages/Settings/*`, `src/services/policies.service.ts`
-* **Key Deliverables**: Policy threshold editor modal, DORA & calibration analytics, connector configuration modals, immutable audit logging, and team settings.
+| Module / Feature | Live Backend Endpoint | Database Persistence | Status |
+|---|---|---|---|
+| **Authentication (Login & Session)** | `POST /api/v1/auth/login`<br>`GET /api/v1/auth/me` | MongoDB Atlas `users` | **100% Connected** |
+| **RBAC Route Protection** | Header `Authorization: Bearer <JWT>` | Fastify Auth Middleware | **100% Connected** |
+| **Changes (PR List & Filters)** | `GET /api/v1/changes` | MongoDB Atlas `changes` | **100% Connected** |
+| **Changes (Change Detail & AST Diff)** | `GET /api/v1/changes/:id` | MongoDB Atlas `changes` | **100% Connected** |
+| **Changes (Policy Approve)** | `POST /api/v1/changes/:id/approve` | MongoDB Atlas `changes` | **100% Connected** |
+| **Changes (Block / Reject)** | `POST /api/v1/changes/:id/reject` | MongoDB Atlas `changes` | **100% Connected** |
+| **Deployments (Rollout List)** | `GET /api/v1/deployments` | MongoDB Atlas `deployments` | **100% Connected** |
+| **Deployments (Control Room Detail)** | `GET /api/v1/deployments/:id` | MongoDB Atlas `deployments` | **100% Connected** |
+| **Deployments (Canary Promotion)** | `POST /api/v1/deployments/:id/promote` | MongoDB Atlas `deployments` | **100% Connected** |
+| **Deployments (Pause Rollout)** | `POST /api/v1/deployments/:id/pause` | MongoDB Atlas `deployments` | **100% Connected** |
+| **Deployments (Automated Rollback)** | `POST /api/v1/deployments/:id/rollback` | MongoDB Atlas `deployments` | **100% Connected** |
+| **Deployments (Inject Failure Spike)** | `POST /api/v1/deployments/:id/simulate-failure` | MongoDB Atlas `deployments` | **100% Connected** |
+| **Deployments (Simulate Recovery)** | `POST /api/v1/deployments/:id/simulate-recovery` | MongoDB Atlas `deployments` | **100% Connected** |
+| **Services Catalog** | `GET /api/v1/services` | MongoDB Atlas `services` | *Ready for Teammate* |
+| **Release Policies Editor** | `GET /api/v1/policies` | MongoDB Atlas `policies` | *Ready for Teammate* |
+| **Incidents & Postmortems** | `GET /api/v1/incidents` | MongoDB Atlas `incidents` | *Ready for Teammate* |
+| **Impact Graph (Blast Radius)** | `GET /api/v1/impact-graph` | Microservice Topology | *Ready for Teammate* |
+| **Audit Log & Forensic Trace** | `GET /api/v1/audit-log` | MongoDB Atlas `audit_logs` | *Ready for Teammate* |
+| **DORA & Risk Analytics** | `GET /api/v1/analytics/summary` | Telemetry Aggregation | *Ready for Teammate* |
+| **Integrations Connectors** | `GET /api/v1/integrations` | MongoDB Atlas `integrations`| *Ready for Teammate* |
+| **Team & Settings Management** | `GET /api/v1/team`, `GET /api/v1/settings`| MongoDB Atlas `settings` | *Ready for Teammate* |
 
 ---
 
-## 7. Interactive Demo User Journey (Presentation Script)
+## 4. Teammate Handover Guide (Phase 2 Roadmap)
 
-ChangeGuard includes a built-in **Presentation Simulation Controller** to prove the full product lifecycle:
+The backend **already contains the complete controllers, repositories, validators, routes, and seeded MongoDB collections** for all remaining modules! 
 
-1. **Step 1 — Ingestion**: Open `/dashboard`. Notice the **Critical Attention Alert** flagging `PR #1824` (High Risk 78/100, Database migration detected).
-2. **Step 2 — Risk Analysis**: Click **Review Change & Safety Policy**. On `/changes/pr-1824`, inspect the 78/100 risk score, DDL migration diff (missing `CONCURRENTLY`), and the downstream blast radius (~18,400 potential users across 3 services).
-3. **Step 3 — Policy Approval**: Click **Approve Release Policy** to mandate the 4-stage Canary (5% → 25% → 50% → 100%).
-4. **Step 4 — Control Room**: Navigate to `/deployments/dep-checkout-284`. Observe the canary in progress at 42% traffic with normal telemetry (Error Rate 0.42%, P95 Latency 182ms).
-5. **Step 5 — Failure Injection**: Click the **Simulate Failure Scenario** button in the Topbar or banner.
-6. **Step 6 — Autonomous Containment**: Watch the error rate spike from `0.42%` → `3.7%`. The ChangeGuard Policy Engine immediately halts the canary, switching status from `MONITORING` → `PAUSED`, while dispatching an instant alert notification.
-7. **Step 7 — Operator Rollback**: Click **Execute Rollback**. Confirm the rollback dialog to revert traffic to baseline version `v2.8.3`.
-8. **Step 8 — Audit Log**: Open `/audit-log`. Notice the complete, timestamped forensic record of the automated pause and operator rollback.
+To connect any remaining module from mock data to the real backend, follow the **3-Step Service & Hook Pattern** established in Phase 1:
+
+```
+[Service Layer] (src/services/*.service.ts)
+   └── Checks `isLiveMode()`: calls `apiClient.get/post(...)`, else returns `mock*.ts`
+[Hook Layer] (src/hooks/use*.ts)
+   └── Mode-aware: provides `data`, `loading`, `error`, `refetch`, listens to `cg:data-source-change`
+[Page / Component] (src/pages/*)
+   └── Renders `<Skeleton>` on loading, error alert on failure, and connects user action triggers
+```
+
+### Flow-by-Flow Implementation Steps for Teammates
+
+#### Flow 1: Services Catalog
+* **Files to Update**: `src/services/services.service.ts` & `src/hooks/useServices.ts`
+* **Backend Endpoints Available**:
+  * `GET /api/v1/services` — List microservices (returns array of services with uptime, tier, and SLAs).
+  * `GET /api/v1/services/:id` — Service details by ID or slug (`srv-checkout`).
+  * `POST /api/v1/services/sync` — Triggers service catalog discovery sync.
+* **Database Collection**: `services` (4 documents seeded in MongoDB Atlas).
+
+#### Flow 2: Release Policies
+* **Files to Update**: `src/services/policies.service.ts` & `src/hooks/usePolicies.ts`
+* **Backend Endpoints Available**:
+  * `GET /api/v1/policies` — List guardrail policies.
+  * `GET /api/v1/policies/:id` — Policy details with staged traffic rules and thresholds.
+  * `POST /api/v1/policies` — Create new release policy.
+  * `PUT /api/v1/policies/:id` — Update existing policy.
+  * `PATCH /api/v1/policies/:id/rules` — Update canary thresholds and health metric signals.
+  * `GET /api/v1/policies/:id/versions` — Audit history of policy revisions.
+* **Database Collection**: `policies` (2 documents seeded in MongoDB Atlas).
+
+#### Flow 3: Incidents & Postmortems
+* **Files to Update**: `src/services/incidents.service.ts` & `src/hooks/useIncidents.ts`
+* **Backend Endpoints Available**:
+  * `GET /api/v1/incidents` — List production incidents.
+  * `GET /api/v1/incidents/:id` — Incident details with linked PR, deployment, and blast radius.
+  * `POST /api/v1/incidents` — Create incident record.
+  * `PATCH /api/v1/incidents/:id/status` — Transition status (`INVESTIGATING` &rarr; `CONTAINED` &rarr; `RESOLVED`).
+  * `PATCH /api/v1/incidents/:id/rca` — Update AI root cause analysis and recommendations.
+* **Database Collection**: `incidents` (7 documents seeded in MongoDB Atlas).
+
+#### Flow 4: Impact Graph & Blast Radius
+* **Files to Update**: `src/services/impactGraph.service.ts` (create) & `src/components/graph/ImpactGraph.tsx`
+* **Backend Endpoints Available**:
+  * `GET /api/v1/impact-graph` — Full dependency graph (nodes and edges for all microservices, databases, and message queues).
+  * `GET /api/v1/impact-graph/:serviceId` — Sub-graph blast radius isolated to a specific service.
+* **Data Sources**: Aggregated dynamically by the backend from services, dependencies, and active deployments.
+
+#### Flow 5: Audit Log
+* **Files to Update**: `src/services/audit.service.ts` & `src/hooks/useAudit.ts`
+* **Backend Endpoints Available**:
+  * `GET /api/v1/audit-log` — Paginated immutable forensic log of all operator signoffs and autonomous controller actions.
+  * `GET /api/v1/audit-log/export` — Streamed CSV export for compliance reviews.
+* **Database Collection**: `audit_logs` (14 documents seeded in MongoDB Atlas).
+
+#### Flow 6: Analytics & DORA Metrics
+* **Files to Update**: `src/services/analytics.service.ts` & `src/hooks/useAnalytics.ts`
+* **Backend Endpoints Available**:
+  * `GET /api/v1/analytics/summary` — Aggregate safety KPIs, blocked changes, and automated containment counts.
+  * `GET /api/v1/analytics/dora` — DORA metrics: Deployment Frequency, Lead Time, Change Failure Rate, and MTTR.
+  * `GET /api/v1/analytics/risk-calibration` — Heuristic calibration curve data.
+
+#### Flow 7: Team & Organization Settings
+* **Files to Update**: `src/pages/Settings/TeamSettings.tsx` & `src/pages/Settings/*.tsx`
+* **Backend Endpoints Available**:
+  * `GET /api/v1/team` — List organization users and RBAC roles.
+  * `POST /api/v1/team/invite` — Invite new team member with role.
+  * `PATCH /api/v1/team/:userId` — Update member role.
+  * `DELETE /api/v1/team/:userId` — Remove team member.
+  * `GET /api/v1/settings` — Get organization settings.
+  * `PATCH /api/v1/settings/:section` — Update settings section (`general`, `security`, `environments`, `notifications`, `ai`).
 
 ---
 
-## 8. Future Backend API Contracts
+## 5. Recommended Implementation Sequence
 
-The frontend service layer (`src/services/*`) is designed to map directly to real backend endpoints without requiring UI refactoring:
+To maintain steady progress and deliver verified vertical slices, complete the remaining tasks in this sequence:
 
-```typescript
-// Change Analysis APIs
-POST   /api/changes/analyze           // Ingest GitHub webhook & trigger ML risk model
-GET    /api/changes                   // Retrieve scored PRs & commits
-GET    /api/changes/:id               // Retrieve risk breakdown, diffs & policy recommendations
-
-// Progressive Delivery & Rollout Controller APIs
-GET    /api/deployments               // Query Argo Rollouts status
-GET    /api/deployments/:id           // Query live telemetry & verification signals
-POST   /api/deployments/:id/promote   // Advance canary traffic percentage
-POST   /api/deployments/:id/pause     // Halt traffic progression
-POST   /api/deployments/:id/rollback  // Revert pods to baseline image
-
-// Topology & Reliability APIs
-GET    /api/services                  // Query service registry & uptime
-GET    /api/impact-graph              // Query OTel distributed dependency graph
-GET    /api/incidents                 // Query active and resolved incident records
-
-// Governance APIs
-GET    /api/policies                  // Retrieve active guardrail policies
-POST   /api/policies                  // Create or update safety rules
-GET    /api/analytics                 // Retrieve DORA metrics & risk calibration curves
-GET    /api/audit-log                 // Query immutable audit events
-GET    /api/integrations              // Query connection status of VCS & clusters
+```
+Step 1: Services Catalog           (Read-only, maps cleanly to UI)
+         ↓
+Step 2: Impact Graph               (Visual blast radius from service topology)
+         ↓
+Step 3: Incidents & Postmortems    (Directly linked to deployments and services)
+         ↓
+Step 4: Release Policies           (Enables policy customization and rule editing)
+         ↓
+Step 5: Audit Logs & Analytics     (Compliance audit trail & DORA charts)
+         ↓
+Step 6: Settings & Team RBAC       (Member invitation and organization config)
 ```
 
 ---
 
-## 9. Running Locally
+## 6. Local Setup & Quick Start
 
 ### Prerequisites
-* Node.js v18+ or v22+
-* npm, yarn, or pnpm
+* **Node.js**: v18+ or v22+
+* **npm**: v9+ or v10+
+* **MongoDB**: Connected to cloud MongoDB Atlas (or local fallback)
 
-### Installation & Development
-
+### Step 1: Clone and Checkout Branch
 ```bash
-# Clone the repository
 git clone <repo-url>
-cd changeguard
+cd majorproject
+git checkout latestVarad
+```
 
-# Install dependencies
+### Step 2: Environment Configuration
+Copy the template to create `.env`:
+```bash
+cp .env.example .env
+```
+Ensure `.env` contains:
+```env
+VITE_API_BASE_URL=http://localhost:3000/api/v1
+VITE_DATA_SOURCE=live
+```
+
+### Step 3: Run Both Servers
+
+Open two terminal windows:
+
+**Terminal 1 — Backend API Server (`http://localhost:3000`):**
+```bash
+cd backend
 npm install
-
-# Start local development server
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173) in your browser.
+**Terminal 2 — Frontend Application (`http://localhost:5173`):**
+```bash
+npm install
+npm run dev
+```
 
-### Production Build
+### Step 4: Access Application
+Open [http://localhost:5173](http://localhost:5173) in your browser. You will be greeted by the ChangeGuard Login page.
+
+---
+
+## 7. Default Testing Credentials & RBAC Roles
+
+The database is pre-seeded with 5 test accounts across all ChangeGuard roles. Use the quick-fill buttons on the login page or enter credentials manually:
+
+| Email | Password | Role | System Permissions |
+|---|---|---|---|
+| `admin@acme.corp` | `password123` | `ADMIN` | Unrestricted access (approve changes, manage team, edit policies, trigger rollbacks) |
+| `platform@acme.corp`| `password123` | `PLATFORM_ENGINEER`| Release policy approval, canary rollout promotion, pause, and rollback |
+| `sre@acme.corp` | `password123` | `SRE` | Deployment control room operations, governance approvals, incident management |
+| `approver@acme.corp` | `password123` | `APPROVER` | Change risk review and policy sign-off |
+| `developer@acme.corp`| `password123` | `DEVELOPER` | Read-only access to changes and telemetry (RBAC restricts approval & deployment actions) |
+
+---
+
+## 8. Development Verification & Testing
+
+Always verify TypeScript types and tests before pushing code:
 
 ```bash
-# Compile TypeScript and bundle for production
+# 1. Type check frontend without emitting files
+npx tsc --noEmit
+
+# 2. Production build check (Vite)
 npm run build
 
-# Preview production build locally
-npm run preview
+# 3. Run backend unit & integration tests
+npm test --prefix backend
+
+# 4. Verify MongoDB seed document counts
+npm run seed --prefix backend
 ```
 
 ---
 
-## 10. License
+## 9. License
 
-Built for university major project presentation and enterprise software-change safety research.
+Developed for the ChangeGuard Autonomous Deployment Safety and Software Change Risk Analysis research project.

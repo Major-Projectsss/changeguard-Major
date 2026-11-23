@@ -1,23 +1,27 @@
 import React from 'react';
 import {
-  ShieldAlert,
   Rocket,
+  ShieldCheck,
   AlertTriangle,
   RotateCcw,
-  Ban,
   Activity,
-  ArrowUpRight,
+  GitPullRequest,
+  CheckCircle2,
+  TrendingDown,
 } from 'lucide-react';
 import { useSimulation } from '../../context/SimulationContext';
+import { useDeployments } from '../../hooks/useDeployments';
+import { useChanges } from '../../hooks/useChanges';
 import { MetricCard } from '../../components/dashboard/MetricCard';
-import { AttentionPanel } from '../../components/dashboard/AttentionPanel';
 import { DeploymentSafetyChart } from '../../components/dashboard/DeploymentSafetyChart';
 import { HealthOverview } from '../../components/dashboard/HealthOverview';
 import { ActiveRolloutsTable } from '../../components/dashboard/ActiveRolloutsTable';
 import { RecentChangesList } from '../../components/dashboard/RecentChangesList';
 
 export const DashboardPage: React.FC = () => {
-  const { deployments, changes, incidents } = useSimulation();
+  const { incidents } = useSimulation();
+  const { deployments } = useDeployments();
+  const { changes } = useChanges();
 
   const activeRollouts = deployments.filter(
     d => d.status === 'MONITORING' || d.status === 'PROMOTING' || d.status === 'PAUSED'
@@ -38,55 +42,44 @@ export const DashboardPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-mono text-slate-500">
-          <span className="px-2.5 py-1 bg-white border border-slate-200 rounded-md shadow-2xs">
-            Cluster: <strong className="text-slate-800">prod-us-east-1</strong>
-          </span>
-          <span className="px-2.5 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md font-medium">
-            Control Plane Healthy
-          </span>
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-md text-xs font-mono text-emerald-800">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span>Autonomous Safety Guardrails: <strong>ENFORCING</strong></span>
+          </div>
         </div>
       </div>
 
-      {/* Critical Attention Warning Banner */}
-      <AttentionPanel />
-
-      {/* KPI Metrics Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <MetricCard
-          label="Deployment Risk"
-          value="68"
-          trend={{ value: -12, isGood: true }}
-          subtitle="Mean release risk index"
-          icon={<ShieldAlert size={14} />}
-          highlight
-        />
-
+      {/* DORA & Deployment Metric Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <MetricCard
           label="Active Rollouts"
-          value={activeRollouts.length || 7}
-          subtitle="Canary & staged delivery"
+          value={activeRollouts.length}
+          trend={{ value: 12, isGood: true }}
+          subtitle={`${deployments.length} total releases`}
           icon={<Rocket size={14} />}
         />
 
         <MetricCard
-          label="Blocked Changes"
-          value={blockedChanges.length || 3}
-          subtitle="Policy enforcement gates"
-          icon={<Ban size={14} />}
+          label="High Risk Changes"
+          value={changes.filter(c => c.risk.level === 'HIGH' || c.risk.level === 'CRITICAL').length}
+          trend={{ value: -18, isGood: true }}
+          subtitle="Score > 70/100"
+          icon={<ShieldCheck size={14} />}
         />
 
         <MetricCard
-          label="Active Incidents"
-          value={activeIncidents.length || 2}
-          subtitle="Under containment"
+          label="Blocked Changes"
+          value={blockedChanges.length}
+          subtitle="Policy violations"
           icon={<AlertTriangle size={14} />}
         />
 
         <MetricCard
-          label="Rollbacks (30d)"
-          value="4"
-          subtitle="Autonomous rollbacks"
+          label="Autonomous Rollbacks"
+          value={deployments.filter(d => d.status === 'ROLLED_BACK').length}
+          trend={{ value: 0, isGood: true }}
+          subtitle="Zero downtime prevented"
           icon={<RotateCcw size={14} />}
         />
 

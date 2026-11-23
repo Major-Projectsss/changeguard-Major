@@ -108,6 +108,48 @@ export function formatDeploymentStatus(status: string): {
         badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
         dotClass: 'bg-slate-400',
       };
+    case 'AWAITING_REVIEW':
+      return {
+        label: 'Awaiting Review',
+        badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
+        dotClass: 'bg-amber-500',
+      };
+    case 'AWAITING_SECOND_APPROVAL':
+      return {
+        label: '2nd Approval Required',
+        badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
+        dotClass: 'bg-orange-500 animate-pulse',
+      };
+    case 'CANARY_RECOMMENDED':
+      return {
+        label: 'Canary Recommended',
+        badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+        dotClass: 'bg-blue-500',
+      };
+    case 'APPROVED':
+      return {
+        label: 'Approved',
+        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        dotClass: 'bg-emerald-600',
+      };
+    case 'POLICY_BLOCKED':
+      return {
+        label: 'Policy Blocked',
+        badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+        dotClass: 'bg-rose-600',
+      };
+    case 'REJECTED':
+      return {
+        label: 'Rejected',
+        badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+        dotClass: 'bg-rose-600',
+      };
+    case 'DEPLOYED':
+      return {
+        label: 'Deployed',
+        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        dotClass: 'bg-emerald-600',
+      };
     default:
       return {
         label: status,

@@ -3,12 +3,14 @@ import { ArrowUpRight, Pause, Play, RotateCcw, AlertTriangle, ShieldCheck, XCirc
 import { Button } from '../common/Button';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { Deployment } from '../../types/deployment';
+import { useAuth } from '../../context/AuthContext';
+import { isLiveMode } from '../../utils/dataSource';
 
 interface DeploymentActionsProps {
   deployment: Deployment;
-  onPromote: () => void;
-  onPause: (reason?: string) => void;
-  onRollback: (reason?: string) => void;
+  onPromote: () => void | Promise<any>;
+  onPause: (reason?: string) => void | Promise<any>;
+  onRollback: (reason?: string) => void | Promise<any>;
 }
 
 export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
@@ -17,6 +19,12 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
   onPause,
   onRollback,
 }) => {
+  const { user, hasRole } = useAuth();
+  const isLive = isLiveMode();
+
+  // Backend RBAC: privileged = ADMIN, PLATFORM_ENGINEER, SRE
+  const isPrivileged = !isLive || hasRole(['ADMIN', 'PLATFORM_ENGINEER', 'SRE']);
+
   const [showPauseDialog, setShowPauseDialog] = useState(false);
   const [showRollbackDialog, setShowRollbackDialog] = useState(false);
   const [showPromoteDialog, setShowPromoteDialog] = useState(false);
@@ -32,14 +40,20 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
   return (
     <>
       <div className="bg-white border border-slate-200/80 rounded-card p-4 sm:p-5 shadow-card space-y-3">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-3 gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 font-mono">
             Deployment Control Room Actions
           </span>
-          <span className="text-[11px] font-mono text-slate-400">
-            Auth: Alex Morgan (Platform Eng)
+          <span className="text-[11px] font-mono text-slate-500">
+            Operator: <strong className="text-slate-800">{user?.name || 'Alex Morgan'}</strong> ({user?.role || 'PLATFORM_ENGINEER'})
           </span>
         </div>
+
+        {!isPrivileged && (
+          <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-[11px] font-mono text-amber-900">
+            Viewing in Read-Only mode: Your role ({user?.role}) does not have rollout control permissions. Requires ADMIN, PLATFORM_ENGINEER, or SRE.
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Promote Action */}
@@ -47,8 +61,9 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
             variant="primary"
             size="sm"
             icon={<ArrowUpRight size={14} />}
-            disabled={isRolledBack || isPromoted}
+            disabled={!isPrivileged || isRolledBack || isPromoted}
             onClick={() => setShowPromoteDialog(true)}
+            title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
           >
             {isPaused ? 'Resume & Promote Stage' : 'Promote Next Stage'}
           </Button>
@@ -59,8 +74,9 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
               variant="secondary"
               size="sm"
               icon={<Pause size={14} />}
-              disabled={isRolledBack || isPromoted}
+              disabled={!isPrivileged || isRolledBack || isPromoted}
               onClick={() => setShowPauseDialog(true)}
+              title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
             >
               Pause Rollout
             </Button>
@@ -69,8 +85,9 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
               variant="secondary"
               size="sm"
               icon={<Play size={14} />}
-              disabled={isRolledBack || isPromoted}
+              disabled={!isPrivileged || isRolledBack || isPromoted}
               onClick={onPromote}
+              title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
             >
               Resume Progression
             </Button>
@@ -81,8 +98,9 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
             variant="danger"
             size="sm"
             icon={<RotateCcw size={14} />}
-            disabled={isRolledBack}
+            disabled={!isPrivileged || isRolledBack}
             onClick={() => setShowRollbackDialog(true)}
+            title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
           >
             Execute Rollback
           </Button>
@@ -92,9 +110,10 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
             variant="ghost"
             size="sm"
             icon={<XCircle size={14} />}
-            disabled={isRolledBack || isPromoted}
+            disabled={!isPrivileged || isRolledBack || isPromoted}
             onClick={() => setShowAbortDialog(true)}
             className="text-slate-600 hover:text-slate-900 ml-auto"
+            title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
           >
             Abort
           </Button>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -9,11 +9,15 @@ import {
   ShieldAlert,
   Rocket,
   CheckCircle2,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { useChange } from '../../hooks/useChanges';
+import { useAuth } from '../../context/AuthContext';
 import { RiskBadge } from '../../components/common/RiskBadge';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { Button } from '../../components/common/Button';
+import { Skeleton } from '../../components/common/Skeleton';
 import { RiskScorePanel } from '../../components/changes/RiskScorePanel';
 import { RiskFactorsList } from '../../components/changes/RiskFactorsList';
 import { ChangeGuardAnalysis } from '../../components/changes/ChangeGuardAnalysis';
@@ -21,29 +25,104 @@ import { ChangeImpactView } from '../../components/changes/ChangeImpactView';
 import { DiffViewer } from '../../components/changes/DiffViewer';
 import { HistoricalSimilarity } from '../../components/changes/HistoricalSimilarity';
 import { ReleasePolicyCard } from '../../components/changes/ReleasePolicyCard';
+import { isLiveMode } from '../../utils/dataSource';
 
 export const ChangeDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { change, approvePolicy } = useChange(id || 'pr-1824');
+  const { user, hasRole } = useAuth();
+  const { change, loading, error, approvePolicy, rejectPolicy, refetch } = useChange(id || 'pr-1824');
+  const [actionLoading, setActionLoading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  if (!change) {
+  const isLive = isLiveMode();
+  // Backend RBAC for approve/reject: ADMIN, PLATFORM_ENGINEER, APPROVER
+  const canApprove = !isLive || hasRole(['ADMIN', 'PLATFORM_ENGINEER', 'APPROVER']);
+  const permissionNotice = !canApprove
+    ? `Your role (${user?.role}) does not have permission to approve changes. Requires ADMIN, PLATFORM_ENGINEER, or APPROVER.`
+    : undefined;
+
+  const handleApprove = async () => {
+    setActionError(null);
+    try {
+      setActionLoading(true);
+      await approvePolicy();
+    } catch (err: any) {
+      console.error('Approve failed:', err);
+      setActionError(err.message || 'Failed to approve release policy');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleReject = async () => {
+    setActionError(null);
+    try {
+      setActionLoading(true);
+      await rejectPolicy();
+    } catch (err: any) {
+      console.error('Reject failed:', err);
+      setActionError(err.message || 'Failed to reject change');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  if (loading) {
     return (
-      <div className="bg-white border border-slate-200 rounded-card p-12 text-center shadow-card">
-        <h3 className="text-base font-semibold text-slate-800">Change record not found</h3>
-        <p className="text-xs text-slate-500 mt-1">The requested PR or commit could not be loaded.</p>
-        <Link to="/changes" className="mt-4 inline-block">
-          <Button variant="secondary" size="sm">
-            Back to Changes List
-          </Button>
-        </Link>
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-4 w-28" />
+        </div>
+        <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
+          <div className="flex items-center gap-3">
+            <Skeleton className="h-6 w-20" />
+            <Skeleton className="h-6 w-24" />
+          </div>
+          <Skeleton className="h-7 w-2/3" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 space-y-6">
+            <Skeleton className="h-64 rounded-card" />
+            <Skeleton className="h-48 rounded-card" />
+          </div>
+          <div className="lg:col-span-5 space-y-6">
+            <Skeleton className="h-72 rounded-card" />
+            <Skeleton className="h-64 rounded-card" />
+          </div>
+        </div>
       </div>
     );
   }
 
-  const handleApprove = async () => {
-    await approvePolicy();
-  };
+  if (error || !change) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-card p-12 text-center shadow-card space-y-4 max-w-lg mx-auto mt-8">
+        <AlertCircle size={36} className="text-rose-500 mx-auto" />
+        <div>
+          <h3 className="text-base font-semibold text-slate-900">
+            {error ? 'Failed to Load Change' : 'Change Record Not Found'}
+          </h3>
+          <p className="text-xs text-slate-500 mt-1">
+            {error ? error.message : `No change record matching ID "${id}" could be located.`}
+          </p>
+        </div>
+        <div className="flex items-center justify-center gap-3 pt-2">
+          {error && (
+            <Button variant="outline" size="sm" onClick={() => refetch()} icon={<RefreshCw size={13} />}>
+              Retry
+            </Button>
+          )}
+          <Link to="/changes">
+            <Button variant="secondary" size="sm">
+              Back to Changes List
+            </Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -70,6 +149,22 @@ export const ChangeDetailPage: React.FC = () => {
         )}
       </div>
 
+      {/* Action Error Alert */}
+      {actionError && (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-lg flex items-start justify-between gap-3 text-rose-800 text-xs">
+          <div className="flex items-start gap-2">
+            <AlertCircle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Action Failed</p>
+              <p className="mt-0.5">{actionError}</p>
+            </div>
+          </div>
+          <Button variant="ghost" size="xs" onClick={() => setActionError(null)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+
       {/* Main PR Header */}
       <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -80,6 +175,11 @@ export const ChangeDetailPage: React.FC = () => {
               </span>
               <RiskBadge level={change.risk.level} score={change.risk.score} showScore size="sm" />
               <StatusBadge status={change.status} size="sm" />
+              {isLive && (
+                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+                  MongoDB Connected
+                </span>
+              )}
             </div>
 
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
@@ -147,7 +247,11 @@ export const ChangeDetailPage: React.FC = () => {
           <ReleasePolicyCard
             policy={change.policyRecommendation}
             onApprove={handleApprove}
+            onReject={handleReject}
             status={change.status}
+            canApprove={canApprove}
+            permissionNotice={permissionNotice}
+            isApproving={actionLoading}
           />
 
           {/* Potential Impact & Blast Radius */}

@@ -1,25 +1,53 @@
 import { Deployment } from '../types/deployment';
 import { mockDeployments } from '../data/mockDeployments';
+import { apiClient } from './apiClient';
+import { isLiveMode } from '../utils/dataSource';
+
+export interface ListDeploymentsParams {
+  environment?: string;
+  status?: string;
+  serviceId?: string;
+}
 
 class DeploymentsService {
-  private deployments: Deployment[] = [...mockDeployments];
+  private demoDeployments: Deployment[] = [...mockDeployments];
 
-  async getDeployments(): Promise<Deployment[]> {
-    // Simulates GET /api/deployments
-    return Promise.resolve([...this.deployments]);
+  async getDeployments(params?: ListDeploymentsParams): Promise<Deployment[]> {
+    if (isLiveMode()) {
+      const queryParams: Record<string, string> = {};
+      if (params?.environment && params.environment !== 'ALL') queryParams.environment = params.environment;
+      if (params?.status && params.status !== 'ALL') queryParams.status = params.status;
+      if (params?.serviceId) queryParams.serviceId = params.serviceId;
+
+      return apiClient.get<Deployment[]>('/deployments', { params: queryParams });
+    }
+
+    // Demo Mode: return memory data
+    return Promise.resolve([...this.demoDeployments]);
   }
 
-  async getDeploymentById(id: string): Promise<Deployment | undefined> {
-    // Simulates GET /api/deployments/:id
-    return Promise.resolve(
-      this.deployments.find(d => d.id === id || d.serviceId === id || d.serviceName.toLowerCase().includes(id.toLowerCase()))
+  async getDeploymentById(id: string): Promise<Deployment> {
+    if (isLiveMode()) {
+      return apiClient.get<Deployment>(`/deployments/${encodeURIComponent(id)}`);
+    }
+
+    const found = this.demoDeployments.find(
+      d => d.id === id || d.serviceId === id || d.serviceName.toLowerCase().includes(id.toLowerCase())
     );
+    if (!found) {
+      throw new Error(`Deployment "${id}" not found in demo data.`);
+    }
+    return Promise.resolve(found);
   }
 
-  async promoteDeployment(id: string): Promise<Deployment | undefined> {
-    // Simulates POST /api/deployments/:id/promote
-    const dep = this.deployments.find(d => d.id === id);
-    if (!dep) return undefined;
+  async promoteDeployment(id: string): Promise<Deployment> {
+    if (isLiveMode()) {
+      return apiClient.post<Deployment>(`/deployments/${encodeURIComponent(id)}/promote`);
+    }
+
+    // Demo Mode
+    const dep = this.demoDeployments.find(d => d.id === id);
+    if (!dep) throw new Error(`Deployment "${id}" not found.`);
 
     const nextStages = dep.stages;
     const nextIdx = Math.min(dep.currentStageIndex + 1, nextStages.length - 1);
@@ -42,16 +70,21 @@ class DeploymentsService {
         ? 'Rollout reached full production traffic. All verification gates passed.'
         : `Advanced canary traffic to stage ${nextIdx + 1} (${targetTraffic}%).`,
       type: 'SUCCESS',
-      actor: 'Alex Morgan (Operator)',
+      actor: 'Operator',
     });
 
     return Promise.resolve({ ...dep });
   }
 
-  async pauseDeployment(id: string, reason: string): Promise<Deployment | undefined> {
-    // Simulates POST /api/deployments/:id/pause
-    const dep = this.deployments.find(d => d.id === id);
-    if (!dep) return undefined;
+  async pauseDeployment(id: string, reason?: string): Promise<Deployment> {
+    if (isLiveMode()) {
+      return apiClient.post<Deployment>(`/deployments/${encodeURIComponent(id)}/pause`, {
+        reason: reason || 'Operator manual pause',
+      });
+    }
+
+    const dep = this.demoDeployments.find(d => d.id === id);
+    if (!dep) throw new Error(`Deployment "${id}" not found.`);
 
     dep.status = 'PAUSED';
     dep.health = 'WARNING';
@@ -71,10 +104,15 @@ class DeploymentsService {
     return Promise.resolve({ ...dep });
   }
 
-  async rollbackDeployment(id: string, reason: string): Promise<Deployment | undefined> {
-    // Simulates POST /api/deployments/:id/rollback
-    const dep = this.deployments.find(d => d.id === id);
-    if (!dep) return undefined;
+  async rollbackDeployment(id: string, reason?: string): Promise<Deployment> {
+    if (isLiveMode()) {
+      return apiClient.post<Deployment>(`/deployments/${encodeURIComponent(id)}/rollback`, {
+        reason: reason || 'Error rate exceeded production threshold',
+      });
+    }
+
+    const dep = this.demoDeployments.find(d => d.id === id);
+    if (!dep) throw new Error(`Deployment "${id}" not found.`);
 
     dep.status = 'ROLLED_BACK';
     dep.health = 'HEALTHY';
@@ -84,7 +122,6 @@ class DeploymentsService {
     dep.updatedAt = 'Just now';
     dep.completedAt = 'Just now';
 
-    // reset metrics back to baseline for safe rolled-back state
     dep.currentTelemetry.errorRate = 0.08;
     dep.currentTelemetry.p95Latency = 160;
 
@@ -107,11 +144,25 @@ class DeploymentsService {
     return Promise.resolve({ ...dep });
   }
 
-  async simulateFailure(id: string): Promise<Deployment | undefined> {
-    const dep = this.deployments.find(d => d.id === id);
-    if (!dep) return undefined;
+  async abortDeployment(id: string): Promise<Deployment> {
+    if (isLiveMode()) {
+      return apiClient.post<Deployment>(`/deployments/${encodeURIComponent(id)}/abort`);
+    }
 
-    // Error rate jumps 0.42% -> 3.7%
+    return this.rollbackDeployment(id, 'Deployment aborted by operator.');
+  }
+
+  async simulateFailure(id: string, failureParams?: { errorRate?: number; p95Latency?: number }): Promise<Deployment> {
+    if (isLiveMode()) {
+      return apiClient.post<Deployment>(`/deployments/${encodeURIComponent(id)}/simulate-failure`, failureParams || {
+        errorRate: 3.7,
+        p95Latency: 840,
+      });
+    }
+
+    const dep = this.demoDeployments.find(d => d.id === id);
+    if (!dep) throw new Error(`Deployment "${id}" not found.`);
+
     dep.currentTelemetry.errorRate = 3.7;
     dep.currentTelemetry.p95Latency = 840;
     dep.currentTelemetry.cpuUtilization = 78;
@@ -121,15 +172,9 @@ class DeploymentsService {
     dep.updatedAt = 'Just now';
 
     dep.signals = dep.signals.map(s => {
-      if (s.metricKey === 'http_error_rate') {
-        return { ...s, currentValue: 3.7, status: 'FAILED' as const };
-      }
-      if (s.metricKey === 'p95_latency') {
-        return { ...s, currentValue: 840, status: 'FAILED' as const };
-      }
-      if (s.metricKey === 'cpu_usage') {
-        return { ...s, currentValue: 78, status: 'WARNING' as const };
-      }
+      if (s.metricKey === 'http_error_rate') return { ...s, currentValue: 3.7, status: 'FAILED' as const };
+      if (s.metricKey === 'p95_latency') return { ...s, currentValue: 840, status: 'FAILED' as const };
+      if (s.metricKey === 'cpu_usage') return { ...s, currentValue: 78, status: 'WARNING' as const };
       return s;
     });
 
@@ -154,6 +199,14 @@ class DeploymentsService {
     });
 
     return Promise.resolve({ ...dep });
+  }
+
+  async simulateRecovery(id: string): Promise<Deployment> {
+    if (isLiveMode()) {
+      return apiClient.post<Deployment>(`/deployments/${encodeURIComponent(id)}/simulate-recovery`);
+    }
+
+    return this.getDeploymentById(id);
   }
 }
 

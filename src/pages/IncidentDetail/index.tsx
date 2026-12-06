@@ -1,43 +1,141 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   AlertOctagon,
   Rocket,
   GitPullRequest,
-  Clock,
-  ShieldCheck,
-  CheckCircle2,
-  Cpu,
   Layers,
-  Activity,
-  RotateCcw,
+  AlertCircle,
+  RefreshCw,
+  Edit3,
+  Check,
 } from 'lucide-react';
 import { useIncident } from '../../hooks/useIncidents';
+import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/common/Button';
+import { Skeleton } from '../../components/common/Skeleton';
+import { IncidentStatus } from '../../types/incident';
+import { isLiveMode } from '../../utils/dataSource';
 import { cn } from '../../utils/cn';
+
+const STATUS_TRANSITIONS: IncidentStatus[] = ['INVESTIGATING', 'CONTAINED', 'RESOLVED'];
 
 export const IncidentDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { incident } = useIncident(id || 'inc-482');
+  const { incident, loading, error, refetch, updateStatus, updateRca } = useIncident(id || '');
+  const { user, hasRole } = useAuth();
+  const isLive = isLiveMode();
+  const canMutate = !isLive || hasRole(['ADMIN', 'PLATFORM_ENGINEER', 'SRE']);
 
-  if (!incident) {
+  const [statusLoading, setStatusLoading] = useState<IncidentStatus | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [editingRca, setEditingRca] = useState(false);
+  const [summary, setSummary] = useState('');
+  const [triggerMechanism, setTriggerMechanism] = useState('');
+  const [failureContainedBy, setFailureContainedBy] = useState('');
+  const [preventativeRecommendation, setPreventativeRecommendation] = useState('');
+  const [savingRca, setSavingRca] = useState(false);
+
+  useEffect(() => {
+    if (incident) {
+      setSummary(incident.rootCauseAnalysis.summary);
+      setTriggerMechanism(incident.rootCauseAnalysis.triggerMechanism);
+      setFailureContainedBy(incident.rootCauseAnalysis.failureContainedBy);
+      setPreventativeRecommendation(incident.rootCauseAnalysis.preventativeRecommendation);
+    }
+  }, [incident]);
+
+  const handleStatusChange = async (nextStatus: IncidentStatus) => {
+    setActionError(null);
+    try {
+      setStatusLoading(nextStatus);
+      await updateStatus({ status: nextStatus });
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : `Failed to transition status to ${nextStatus}`);
+    } finally {
+      setStatusLoading(null);
+    }
+  };
+
+  const handleSaveRca = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    try {
+      setSavingRca(true);
+      await updateRca({
+        summary,
+        triggerMechanism,
+        failureContainedBy,
+        preventativeRecommendation,
+      });
+      setEditingRca(false);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update root cause analysis');
+    } finally {
+      setSavingRca(false);
+    }
+  };
+
+  if (loading) {
     return (
-      <div className="bg-white border border-slate-200 rounded-card p-12 text-center shadow-card">
-        <h3 className="text-base font-semibold text-slate-800">Incident record not found</h3>
-        <Link to="/incidents" className="mt-4 inline-block">
-          <Button variant="secondary" size="sm">
-            Back to Incidents
-          </Button>
-        </Link>
+      <div className="space-y-6">
+        <Skeleton className="h-4 w-32" />
+        <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
+          <div className="flex items-center gap-3">
+            <Skeleton className="h-6 w-20" />
+            <Skeleton className="h-6 w-16" />
+            <Skeleton className="h-6 w-24 rounded-full" />
+          </div>
+          <Skeleton className="h-7 w-2/3" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {[1, 2, 3, 4].map(i => (
+            <Skeleton key={i} className="h-24 rounded-card" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Skeleton className="lg:col-span-7 h-80 rounded-card" />
+          <Skeleton className="lg:col-span-5 h-80 rounded-card" />
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !incident) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-card p-12 text-center shadow-card space-y-4 max-w-lg mx-auto mt-8">
+        <AlertCircle size={36} className="text-rose-500 mx-auto" />
+        <div>
+          <h3 className="text-base font-semibold text-slate-900">
+            {error ? 'Failed to Load Incident' : 'Incident Record Not Found'}
+          </h3>
+          <p className="text-xs text-slate-500 mt-1">
+            {error ? error.message : `No incident record matching ID "${id}" could be located.`}
+          </p>
+        </div>
+        <div className="flex items-center justify-center gap-3 pt-2">
+          {error && (
+            <Button variant="outline" size="sm" onClick={() => refetch()} icon={<RefreshCw size={13} />}>
+              Retry
+            </Button>
+          )}
+          <Link to="/incidents">
+            <Button variant="secondary" size="sm">
+              Back to Incidents
+            </Button>
+          </Link>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      {/* Back button */}
-      <div className="flex items-center justify-between">
+      {/* Back button & Status Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           to="/incidents"
           className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors"
@@ -46,7 +144,24 @@ export const IncidentDetailPage: React.FC = () => {
           <span>Back to Incidents</span>
         </Link>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          {STATUS_TRANSITIONS.map(st => (
+            <Button
+              key={st}
+              variant={incident.status === st ? 'primary' : 'outline'}
+              size="xs"
+              disabled={!canMutate || incident.status === st || statusLoading !== null}
+              loading={statusLoading === st}
+              onClick={() => handleStatusChange(st)}
+              title={
+                canMutate
+                  ? `Transition status to ${st}`
+                  : `Role ${user?.role} cannot update incident status`
+              }
+            >
+              {st}
+            </Button>
+          ))}
           {incident.relatedDeploymentId && (
             <Link to={`/deployments/${incident.relatedDeploymentId}`}>
               <Button variant="secondary" size="xs" icon={<Rocket size={13} />}>
@@ -56,6 +171,18 @@ export const IncidentDetailPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {actionError && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-lg flex items-center justify-between gap-3 text-rose-800 text-xs">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={15} className="text-rose-600 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button onClick={() => setActionError(null)} className="text-rose-600 hover:underline font-medium">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Header Bar */}
       <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
@@ -170,38 +297,99 @@ export const IncidentDetailPage: React.FC = () => {
         <div className="lg:col-span-7 bg-white border border-slate-200/80 rounded-card p-5 shadow-card space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-900 font-mono">
-              Root Cause Diagnostic & Failure Containment
+              Root Cause Diagnostic &amp; Failure Containment
             </h3>
-            <span className="text-[11px] font-mono text-slate-400">Postmortem</span>
-          </div>
-
-          <div className="space-y-3 text-xs leading-relaxed text-slate-700">
-            <div>
-              <span className="font-semibold text-slate-900 block mb-1">Executive Summary:</span>
-              <p className="bg-slate-50 p-3 rounded-lg border border-slate-200/60">
-                {incident.rootCauseAnalysis.summary}
-              </p>
-            </div>
-
-            <div>
-              <span className="font-semibold text-slate-900 block mb-1">Trigger Mechanism:</span>
-              <p>{incident.rootCauseAnalysis.triggerMechanism}</p>
-            </div>
-
-            <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-lg text-emerald-900 space-y-1">
-              <span className="font-semibold block font-mono text-[11px] uppercase">
-                Containment Mechanism:
-              </span>
-              <p>{incident.rootCauseAnalysis.failureContainedBy}</p>
-            </div>
-
-            <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg text-blue-900 space-y-1">
-              <span className="font-semibold block font-mono text-[11px] uppercase">
-                Preventative Recommendation:
-              </span>
-              <p>{incident.rootCauseAnalysis.preventativeRecommendation}</p>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono text-slate-400">Postmortem</span>
+              {canMutate && !editingRca && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  icon={<Edit3 size={11} />}
+                  onClick={() => setEditingRca(true)}
+                >
+                  Edit RCA
+                </Button>
+              )}
             </div>
           </div>
+
+          {editingRca ? (
+            <form onSubmit={handleSaveRca} className="space-y-3 text-xs">
+              <div>
+                <label className="font-semibold text-slate-900 block mb-1">Executive Summary</label>
+                <textarea
+                  rows={3}
+                  value={summary}
+                  onChange={e => setSummary(e.target.value)}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-900 block mb-1">Trigger Mechanism</label>
+                <textarea
+                  rows={2}
+                  value={triggerMechanism}
+                  onChange={e => setTriggerMechanism(e.target.value)}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-900 block mb-1">Containment Mechanism</label>
+                <textarea
+                  rows={2}
+                  value={failureContainedBy}
+                  onChange={e => setFailureContainedBy(e.target.value)}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-900 block mb-1">Preventative Recommendation</label>
+                <textarea
+                  rows={2}
+                  value={preventativeRecommendation}
+                  onChange={e => setPreventativeRecommendation(e.target.value)}
+                  className="w-full p-2.5 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="secondary" size="xs" onClick={() => setEditingRca(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" size="xs" loading={savingRca} icon={<Check size={12} />}>
+                  Save RCA
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-3 text-xs leading-relaxed text-slate-700">
+              <div>
+                <span className="font-semibold text-slate-900 block mb-1">Executive Summary:</span>
+                <p className="bg-slate-50 p-3 rounded-lg border border-slate-200/60">
+                  {incident.rootCauseAnalysis.summary}
+                </p>
+              </div>
+
+              <div>
+                <span className="font-semibold text-slate-900 block mb-1">Trigger Mechanism:</span>
+                <p>{incident.rootCauseAnalysis.triggerMechanism}</p>
+              </div>
+
+              <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-lg text-emerald-900 space-y-1">
+                <span className="font-semibold block font-mono text-[11px] uppercase">
+                  Containment Mechanism:
+                </span>
+                <p>{incident.rootCauseAnalysis.failureContainedBy}</p>
+              </div>
+
+              <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg text-blue-900 space-y-1">
+                <span className="font-semibold block font-mono text-[11px] uppercase">
+                  Preventative Recommendation:
+                </span>
+                <p>{incident.rootCauseAnalysis.preventativeRecommendation}</p>
+              </div>
+            </div>
+          )}
 
           {/* Actions Taken */}
           <div className="space-y-2 pt-2 border-t border-slate-100">

@@ -1,48 +1,81 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Policy, PolicyRule } from '../types/policy';
-import { policiesService } from '../services/policies.service';
+import {
+  policiesService,
+  CreatePolicyPayload,
+  UpdatePolicyPayload,
+  PolicyVersion,
+} from '../services/policies.service';
 
 export function usePolicies() {
   const [policies, setPolicies] = useState<Policy[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<Error | null>(null);
 
-  const reload = async () => {
-    const list = await policiesService.getPolicies();
-    setPolicies(list);
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    reload();
+  const fetchPolicies = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const list = await policiesService.getPolicies();
+      setPolicies(list || []);
+    } catch (err: unknown) {
+      console.error('[usePolicies] Failed to fetch policies from API:', err);
+      setError(err instanceof Error ? err : new Error(String(err)));
+      setPolicies([]);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const addRule = async (policyId: string, rule: Omit<PolicyRule, 'id'>) => {
-    const updated = await policiesService.addRule(policyId, rule);
-    if (updated) {
-      setPolicies(prev => prev.map(p => (p.id === policyId ? updated : p)));
-    }
-  };
+  useEffect(() => {
+    fetchPolicies();
 
-  const deleteRule = async (policyId: string, ruleId: string) => {
-    const updated = await policiesService.deleteRule(policyId, ruleId);
-    if (updated) {
-      setPolicies(prev => prev.map(p => (p.id === policyId ? updated : p)));
-    }
-  };
+    const handleModeChange = () => {
+      fetchPolicies();
+    };
 
-  const updatePolicy = async (id: string, updates: Partial<Policy>) => {
-    const updated = await policiesService.updatePolicy(id, updates);
-    if (updated) {
+    window.addEventListener('cg:data-source-change', handleModeChange);
+    return () => {
+      window.removeEventListener('cg:data-source-change', handleModeChange);
+    };
+  }, [fetchPolicies]);
+
+  const createPolicy = useCallback(async (payload: CreatePolicyPayload): Promise<Policy> => {
+    const created = await policiesService.createPolicy(payload);
+    setPolicies(prev => [created, ...prev]);
+    return created;
+  }, []);
+
+  const updatePolicy = useCallback(
+    async (id: string, updates: UpdatePolicyPayload): Promise<Policy> => {
+      const updated = await policiesService.updatePolicy(id, updates);
       setPolicies(prev => prev.map(p => (p.id === id ? updated : p)));
-    }
-  };
+      return updated;
+    },
+    []
+  );
+
+  const updateRules = useCallback(
+    async (id: string, rules: PolicyRule[]): Promise<Policy> => {
+      const updated = await policiesService.updateRules(id, rules);
+      setPolicies(prev => prev.map(p => (p.id === id ? updated : p)));
+      return updated;
+    },
+    []
+  );
+
+  const getVersions = useCallback(async (id: string): Promise<PolicyVersion[]> => {
+    return policiesService.getVersions(id);
+  }, []);
 
   return {
     policies,
     loading,
-    addRule,
-    deleteRule,
+    error,
+    refetch: fetchPolicies,
+    createPolicy,
     updatePolicy,
-    reload,
+    updateRules,
+    getVersions,
   };
 }

@@ -1,17 +1,21 @@
 import React, { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { GitPullRequest, Filter, Plus, ShieldCheck } from 'lucide-react';
-import { useSimulation } from '../../context/SimulationContext';
+import { GitPullRequest, Filter, Plus, ShieldCheck, AlertCircle, RefreshCw } from 'lucide-react';
+import { useChanges } from '../../hooks/useChanges';
 import { ChangeTable } from '../../components/changes/ChangeTable';
 import { ChangeFilters } from '../../components/changes/ChangeFilters';
 import { Tabs } from '../../components/common/Tabs';
+import { Button } from '../../components/common/Button';
+import { Skeleton } from '../../components/common/Skeleton';
 import { RiskLevel, ChangeStatus, ChangeType } from '../../types/change';
+import { isLiveMode } from '../../utils/dataSource';
 
 export const ChangesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTabParam = searchParams.get('tab') || 'all';
 
-  const { changes } = useSimulation();
+  const { changes, loading, error, refetch } = useChanges();
+  const isLive = isLiveMode();
 
   const [activeTab, setActiveTab] = useState(activeTabParam);
   const [searchQuery, setSearchQuery] = useState('');
@@ -89,10 +93,41 @@ export const ChangesPage: React.FC = () => {
 
         <div className="flex items-center gap-2">
           <span className="text-xs font-mono text-slate-500 px-3 py-1 bg-white border border-slate-200 rounded-md shadow-2xs">
-            Ingestion: <strong className="text-brand-600 font-semibold">GitHub Webhooks Active</strong>
+            Ingestion:{' '}
+            <strong className="text-brand-600 font-semibold">
+              {isLive ? 'Live API (Fastify + MongoDB)' : 'Simulation Demo Mode'}
+            </strong>
           </span>
+          {isLive && (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => refetch()}
+              className="text-slate-600"
+              icon={<RefreshCw size={12} className={loading ? 'animate-spin' : ''} />}
+              title="Refresh changes"
+            >
+              Refresh
+            </Button>
+          )}
         </div>
       </div>
+
+      {/* Error state */}
+      {error && (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-lg flex items-start justify-between gap-3 text-rose-800 text-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Failed to load changes from backend API</p>
+              <p className="mt-0.5 text-rose-700">{error.message}</p>
+            </div>
+          </div>
+          <Button variant="secondary" size="xs" onClick={() => refetch()}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* Tabs */}
       <Tabs tabs={tabs} activeTab={activeTab} onChange={handleTabChange} />
@@ -111,8 +146,28 @@ export const ChangesPage: React.FC = () => {
         onReset={handleResetFilters}
       />
 
-      {/* Changes Table */}
-      <ChangeTable changes={filteredChanges} />
+      {/* Changes Table / Loading Skeleton */}
+      {loading ? (
+        <div className="bg-white border border-slate-200/80 rounded-card shadow-card p-4 space-y-3">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <Skeleton className="h-4 w-48" />
+            <Skeleton className="h-4 w-24" />
+          </div>
+          {[1, 2, 3, 4, 5].map(i => (
+            <div key={i} className="flex items-center gap-4 py-3 border-b border-slate-100 last:border-0">
+              <Skeleton className="h-4 w-12" />
+              <div className="space-y-1.5 flex-1">
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-3 w-1/2" />
+              </div>
+              <Skeleton className="h-6 w-20 rounded" />
+              <Skeleton className="h-6 w-24 rounded" />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <ChangeTable changes={filteredChanges} />
+      )}
     </div>
   );
 };

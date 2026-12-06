@@ -1,115 +1,252 @@
 import React, { useState } from 'react';
-import { UserPlus, Shield, CheckCircle2 } from 'lucide-react';
+import { UserPlus, AlertCircle, RefreshCw, Trash2, X } from 'lucide-react';
+import { useTeam } from '../../hooks/useTeam';
+import { useAuth } from '../../context/AuthContext';
+import { UserRole } from '../../types/auth';
 import { Button } from '../../components/common/Button';
+import { Skeleton } from '../../components/common/Skeleton';
+import { isLiveMode } from '../../utils/dataSource';
+
+const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
+  { value: 'ADMIN', label: 'Admin' },
+  { value: 'PLATFORM_ENGINEER', label: 'Platform Engineer' },
+  { value: 'SRE', label: 'SRE' },
+  { value: 'APPROVER', label: 'Approver' },
+  { value: 'DEVELOPER', label: 'Developer' },
+];
 
 export const TeamSettings: React.FC = () => {
-  const [members, setMembers] = useState([
-    {
-      id: '1',
-      name: 'Alex Morgan',
-      email: 'alex.morgan@acme.com',
-      role: 'Platform Engineer',
-      status: 'ACTIVE',
-      lastActive: 'Just now',
-    },
-    {
-      id: '2',
-      name: 'Elena Rostova',
-      email: 'elena.rostova@acme.com',
-      role: 'SRE Lead',
-      status: 'ACTIVE',
-      lastActive: '12 min ago',
-    },
-    {
-      id: '3',
-      name: 'David Chen',
-      email: 'david.chen@acme.com',
-      role: 'Developer',
-      status: 'ACTIVE',
-      lastActive: '1 hour ago',
-    },
-    {
-      id: '4',
-      name: 'Kavita Patel',
-      email: 'kavita.patel@acme.com',
-      role: 'Admin',
-      status: 'ACTIVE',
-      lastActive: '3 hours ago',
-    },
-    {
-      id: '5',
-      name: 'Marcus Vance',
-      email: 'marcus.vance@acme.com',
-      role: 'Developer',
-      status: 'ACTIVE',
-      lastActive: 'Yesterday',
-    },
-  ]);
+  const { members, loading, error, refetch, inviteMember, updateMemberRole, removeMember } = useTeam();
+  const { user: currentUser, hasRole } = useAuth();
+  const isLive = isLiveMode();
+  const isAdmin = !isLive || hasRole(['ADMIN']);
+
+  const [showInvite, setShowInvite] = useState(false);
+  const [inviteName, setInviteName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<UserRole>('DEVELOPER');
+  const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const handleInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    try {
+      setSubmitting(true);
+      await inviteMember({
+        name: inviteName.trim(),
+        email: inviteEmail.trim(),
+        role: inviteRole,
+      });
+      setInviteName('');
+      setInviteEmail('');
+      setInviteRole('DEVELOPER');
+      setShowInvite(false);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to invite team member');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRoleChange = async (userId: string, role: UserRole) => {
+    setActionError(null);
+    try {
+      await updateMemberRole(userId, role);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update member role');
+    }
+  };
+
+  const handleRemove = async (userId: string) => {
+    setActionError(null);
+    try {
+      await removeMember(userId);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to remove member');
+    }
+  };
 
   return (
     <div className="space-y-6 text-xs">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h3 className="text-sm font-bold text-slate-900">Team Members & Role-Based Access</h3>
+          <h3 className="text-sm font-bold text-slate-900">Team Members &amp; Role-Based Access</h3>
           <p className="text-slate-500 mt-0.5">
             Manage engineering workspace permissions, release signoff authorities, and audit actors.
           </p>
         </div>
 
-        <Button variant="primary" size="xs" icon={<UserPlus size={13} />}>
-          Invite Engineer
-        </Button>
+        <div className="flex items-center gap-2">
+          {isLive && (
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => refetch()}
+              icon={<RefreshCw size={12} className={loading ? 'animate-spin' : ''} />}
+            >
+              Refresh
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="xs"
+            icon={<UserPlus size={13} />}
+            disabled={!isAdmin}
+            onClick={() => setShowInvite(prev => !prev)}
+            title={
+              isAdmin
+                ? 'Invite engineer'
+                : `Role ${currentUser?.role} cannot invite members (requires ADMIN)`
+            }
+          >
+            Invite Engineer
+          </Button>
+        </div>
       </div>
 
-      <div className="border border-slate-200 rounded-lg overflow-hidden">
-        <table className="w-full text-left">
-          <thead className="bg-slate-50 text-slate-500 font-mono text-[10px] uppercase border-b border-slate-200">
-            <tr>
-              <th className="py-2.5 px-4">Member</th>
-              <th className="py-2.5 px-3">Role</th>
-              <th className="py-2.5 px-3">Status</th>
-              <th className="py-2.5 px-3">Last Active</th>
-              <th className="py-2.5 px-4 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 text-slate-700">
-            {members.map(member => (
-              <tr key={member.id} className="hover:bg-slate-50">
-                <td className="py-3 px-4">
-                  <div className="font-semibold text-slate-900">{member.name}</div>
-                  <div className="text-[11px] text-slate-400 font-mono">{member.email}</div>
-                </td>
-                <td className="py-3 px-3 font-mono text-[11px] font-medium text-slate-800">
-                  <select
-                    defaultValue={member.role}
-                    className="bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none"
-                  >
-                    <option value="Admin">Admin</option>
-                    <option value="Platform Engineer">Platform Engineer</option>
-                    <option value="Developer">Developer</option>
-                    <option value="SRE Lead">SRE</option>
-                    <option value="Viewer">Viewer</option>
-                  </select>
-                </td>
-                <td className="py-3 px-3">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    {member.status}
-                  </span>
-                </td>
-                <td className="py-3 px-3 font-mono text-[11px] text-slate-400">
-                  {member.lastActive}
-                </td>
-                <td className="py-3 px-4 text-right">
-                  <button className="text-slate-400 hover:text-slate-700 text-xs font-medium">
-                    Edit
-                  </button>
-                </td>
+      {error && (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-lg flex items-start justify-between gap-3 text-rose-800">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Failed to load team directory</p>
+              <p className="mt-0.5 text-rose-700">{error.message}</p>
+            </div>
+          </div>
+          <Button variant="secondary" size="xs" onClick={() => refetch()}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg flex items-center justify-between text-rose-800">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="font-medium hover:underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {showInvite && (
+        <form
+          onSubmit={handleInvite}
+          className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-slate-900">Invite Team Member</span>
+            <button type="button" onClick={() => setShowInvite(false)} className="text-slate-400 hover:text-slate-600">
+              <X size={14} />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              type="text"
+              required
+              value={inviteName}
+              onChange={e => setInviteName(e.target.value)}
+              placeholder="Full name"
+              className="bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs"
+            />
+            <input
+              type="email"
+              required
+              value={inviteEmail}
+              onChange={e => setInviteEmail(e.target.value)}
+              placeholder="teammate@organization.example"
+              className="bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs"
+            />
+            <select
+              value={inviteRole}
+              onChange={e => setInviteRole(e.target.value as UserRole)}
+              className="bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs"
+            >
+              {ROLE_OPTIONS.map(opt => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" size="xs" onClick={() => setShowInvite(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="xs" loading={submitting}>
+              Send Invite
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {loading ? (
+        <div className="space-y-2">
+          {[1, 2, 3, 4].map(i => (
+            <Skeleton key={i} className="h-12 w-full rounded-lg" />
+          ))}
+        </div>
+      ) : (
+        <div className="border border-slate-200 rounded-lg overflow-hidden">
+          <table className="w-full text-left">
+            <thead className="bg-slate-50 text-slate-500 font-mono text-[10px] uppercase border-b border-slate-200">
+              <tr>
+                <th className="py-2.5 px-4">Member</th>
+                <th className="py-2.5 px-3">Role</th>
+                <th className="py-2.5 px-3">Status</th>
+                <th className="py-2.5 px-4 text-right">Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-slate-700">
+              {members.map(member => {
+                const isSelf = currentUser?.id === member.id;
+                return (
+                  <tr key={member.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-slate-900">
+                        {member.name} {isSelf && <span className="text-[10px] font-mono text-brand-600">(you)</span>}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">{member.email}</div>
+                    </td>
+                    <td className="py-3 px-3 font-mono text-[11px] font-medium text-slate-800">
+                      <select
+                        value={member.role}
+                        disabled={!isAdmin}
+                        onChange={e => handleRoleChange(member.id, e.target.value as UserRole)}
+                        className="bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none disabled:opacity-60"
+                      >
+                        {ROLE_OPTIONS.map(opt => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="py-3 px-3">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        {member.isActive ? 'ACTIVE' : 'INACTIVE'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        disabled={!isAdmin || isSelf}
+                        onClick={() => handleRemove(member.id)}
+                        icon={<Trash2 size={12} />}
+                        className="text-rose-600 hover:bg-rose-50"
+                      >
+                        Remove
+                      </Button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 };

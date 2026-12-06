@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { X, Layers, Database, Server, Radio, ArrowDown, ArrowUp, ArrowRight, Activity } from 'lucide-react';
-import { GraphNodeData } from '../../data/mockGraph';
+import { X, ArrowDown, ArrowUp, ArrowRight } from 'lucide-react';
+import { GraphNodeData } from '../../types/graph';
 import { RiskBadge } from '../common/RiskBadge';
 import { Button } from '../common/Button';
 import { cn } from '../../utils/cn';
@@ -21,7 +21,7 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
         <div>
           <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase text-slate-400 font-semibold">
             <span>{node.type}</span>
-            <span>•</span>
+            <span>&bull;</span>
             <span>{node.tier}</span>
           </div>
           <h3 className="text-sm font-bold text-slate-900 mt-0.5">{node.label}</h3>
@@ -55,7 +55,7 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
         </div>
 
         <div className="flex items-center justify-between text-xs">
-          <span className="text-slate-500">Change Risk Score:</span>
+          <span className="text-slate-500">Blast Radius Risk:</span>
           <RiskBadge level={node.risk} score={node.riskScore} showScore size="sm" />
         </div>
 
@@ -65,7 +65,7 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
         </div>
 
         <div className="flex items-center justify-between text-xs">
-          <span className="text-slate-500">Incidents:</span>
+          <span className="text-slate-500">Active Alerts:</span>
           <span className="font-mono text-slate-800 font-bold">{node.incidents}</span>
         </div>
       </div>
@@ -78,7 +78,7 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
         </span>
         <div className="space-y-1">
           {node.dependencies.length === 0 ? (
-            <span className="text-[11px] text-slate-400 italic">No downstream dependencies</span>
+            <span className="text-[11px] text-slate-400 italic">No downstream dependencies recorded</span>
           ) : (
             node.dependencies.map((dep, idx) => (
               <div
@@ -100,7 +100,7 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
         </span>
         <div className="space-y-1">
           {node.dependents.length === 0 ? (
-            <span className="text-[11px] text-slate-400 italic">Root Gateway / No dependents</span>
+            <span className="text-[11px] text-slate-400 italic">No upstream dependents recorded</span>
           ) : (
             node.dependents.map((dep, idx) => (
               <div
@@ -114,11 +114,11 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
         </div>
       </div>
 
-      {/* Last Deployment & Action */}
+      {/* Telemetry Summary & Action */}
       <div className="pt-2 border-t border-slate-100 space-y-3">
         <div className="text-[11px] text-slate-500 font-mono">
-          <span className="block text-slate-400">LAST RELEASE:</span>
-          <span>{node.lastDeployment}</span>
+          <span className="block text-slate-400">TELEMETRY SUMMARY:</span>
+          <span>{node.telemetrySummary}</span>
         </div>
 
         {node.id.startsWith('srv-') && (

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Check, Edit3, UserCheck, Ban, ArrowRight, Activity, Clock } from 'lucide-react';
+import { ShieldCheck, Check, Edit3, UserCheck, Ban, ArrowRight, Activity, Clock, ShieldAlert } from 'lucide-react';
 import { ReleasePolicyRecommendation } from '../../types/change';
 import { Button } from '../common/Button';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -7,18 +7,28 @@ import { cn } from '../../utils/cn';
 
 interface ReleasePolicyCardProps {
   policy: ReleasePolicyRecommendation;
-  onApprove: () => void;
+  onApprove: () => void | Promise<any>;
+  onReject?: () => void | Promise<any>;
   status: string;
+  canApprove?: boolean;
+  permissionNotice?: string;
+  isApproving?: boolean;
 }
 
 export const ReleasePolicyCard: React.FC<ReleasePolicyCardProps> = ({
   policy,
   onApprove,
+  onReject,
   status,
+  canApprove = true,
+  permissionNotice,
+  isApproving = false,
 }) => {
   const [showBlockDialog, setShowBlockDialog] = useState(false);
   const [showModifyModal, setShowModifyModal] = useState(false);
   const isApproved = status === 'APPROVED';
+  const isRejected = status === 'REJECTED' || status === 'POLICY_BLOCKED';
+  const isAwaitingSecond = status === 'AWAITING_SECOND_APPROVAL';
 
   return (
     <>
@@ -92,22 +102,50 @@ export const ReleasePolicyCard: React.FC<ReleasePolicyCardProps> = ({
           </div>
         )}
 
+        {/* Dual Approval Stage Notice */}
+        {isAwaitingSecond && (
+          <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 flex items-start gap-2">
+            <ShieldAlert size={15} className="text-blue-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold block">Stage 1 Approved — Awaiting Governance Sign-off:</span>
+              <span>This high-risk change (score &ge; 90) requires secondary approval from an independent SRE or Admin.</span>
+            </div>
+          </div>
+        )}
+
+        {/* RBAC notice if user lacks role */}
+        {!canApprove && !isApproved && (
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-600 font-mono">
+            {permissionNotice || 'Sign-off requires ADMIN, PLATFORM_ENGINEER, or APPROVER role.'}
+          </div>
+        )}
+
         {/* Actions Row */}
         <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            {!isApproved ? (
+            {!isApproved && !isRejected ? (
               <Button
                 variant="primary"
                 size="sm"
                 icon={<Check size={14} />}
                 onClick={onApprove}
+                disabled={!canApprove || isApproving}
               >
-                Approve Release Policy
+                {isApproving
+                  ? 'Approving...'
+                  : isAwaitingSecond
+                  ? 'Sign-off Second Approval'
+                  : 'Approve Release Policy'}
               </Button>
-            ) : (
+            ) : isApproved ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-md border border-emerald-200 font-mono">
                 <Check size={13} />
                 Policy Approved for Rollout
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-700 bg-rose-50 px-3 py-1.5 rounded-md border border-rose-200 font-mono">
+                <Ban size={13} />
+                Change Blocked / Rejected
               </span>
             )}
 
@@ -121,15 +159,18 @@ export const ReleasePolicyCard: React.FC<ReleasePolicyCardProps> = ({
             </Button>
           </div>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<Ban size={13} className="text-rose-600" />}
-            className="text-rose-700 hover:bg-rose-50"
-            onClick={() => setShowBlockDialog(true)}
-          >
-            Block Change
-          </Button>
+          {!isRejected && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Ban size={13} className="text-rose-600" />}
+              className="text-rose-700 hover:bg-rose-50"
+              onClick={() => setShowBlockDialog(true)}
+              disabled={!canApprove}
+            >
+              Block Change
+            </Button>
+          )}
         </div>
       </div>
 
@@ -137,12 +178,14 @@ export const ReleasePolicyCard: React.FC<ReleasePolicyCardProps> = ({
       <ConfirmDialog
         isOpen={showBlockDialog}
         onClose={() => setShowBlockDialog(false)}
-        onConfirm={() => {
+        onConfirm={async () => {
           setShowBlockDialog(false);
-          alert('Change marked as blocked by Release Policy.');
+          if (onReject) {
+            await onReject();
+          }
         }}
-        title="Block PR #1824 from production release?"
-        description="Blocking this change prevents CI/CD pipelines and progressive delivery controllers from deploying this revision to production."
+        title="Block change from production release?"
+        description="Blocking this change marks it as REJECTED, preventing progressive delivery controllers from deploying this revision to production."
         confirmLabel="Block Change"
         variant="danger"
       />

@@ -1,13 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { Integration } from '../../types/integration';
+import { IntegrationTestResult } from '../../services/integrations.service';
 
 interface IntegrationConfigModalProps {
   isOpen: boolean;
   onClose: () => void;
   integration: Integration | null;
-  onSave: (id: string, updates: Partial<Integration>) => void;
+  onSave: (id: string, updates: Partial<Integration>) => Promise<void> | void;
+  onTest?: (id: string) => Promise<IntegrationTestResult>;
+  canEdit?: boolean;
 }
 
 export const IntegrationConfigModal: React.FC<IntegrationConfigModalProps> = ({
@@ -15,26 +18,73 @@ export const IntegrationConfigModal: React.FC<IntegrationConfigModalProps> = ({
   onClose,
   integration,
   onSave,
+  onTest,
+  canEdit = true,
 }) => {
+  const [repo, setRepo] = useState('');
+  const [branch, setBranch] = useState('main');
+  const [webhookEnabled, setWebhookEnabled] = useState(true);
+  const [endpoint, setEndpoint] = useState('https://api.github.com');
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!integration || !isOpen) return;
+    setRepo(integration.config.repository || '');
+    setBranch(integration.config.branch || 'main');
+    setWebhookEnabled(integration.config.webhookEnabled ?? true);
+    setEndpoint(integration.config.endpoint || 'https://api.github.com');
+    setFeedback(null);
+  }, [integration, isOpen]);
+
   if (!integration) return null;
 
-  const [repo, setRepo] = useState(integration.config.repository || 'acme/checkout-service');
-  const [branch, setBranch] = useState(integration.config.branch || 'main');
-  const [webhookEnabled, setWebhookEnabled] = useState(integration.config.webhookEnabled ?? true);
-  const [endpoint, setEndpoint] = useState(integration.config.endpoint || 'https://api.github.com');
+  const handleSave = async () => {
+    setFeedback(null);
+    try {
+      setSaving(true);
+      await onSave(integration.id, {
+        status: 'CONNECTED',
+        config: {
+          ...integration.config,
+          repository: repo,
+          branch,
+          webhookEnabled,
+          endpoint,
+        },
+      });
+      onClose();
+    } catch (err: unknown) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save integration configuration',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
 
-  const handleSave = () => {
-    onSave(integration.id, {
-      status: 'CONNECTED',
-      config: {
-        ...integration.config,
-        repository: repo,
-        branch: branch,
-        webhookEnabled: webhookEnabled,
-        endpoint: endpoint,
-      },
-    });
-    onClose();
+  const handleTest = async () => {
+    if (!onTest) return;
+    setFeedback(null);
+    try {
+      setTesting(true);
+      const res = await onTest(integration.id);
+      setFeedback({
+        ok: res.ok !== false && res.connected !== false,
+        text:
+          res.message ||
+          `Connection verified${res.latencyMs !== undefined ? ` (${res.latencyMs}ms)` : ''}.`,
+      });
+    } catch (err: unknown) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Connection test failed',
+      });
+    } finally {
+      setTesting(false);
+    }
   };
 
   return (
@@ -46,16 +96,32 @@ export const IntegrationConfigModal: React.FC<IntegrationConfigModalProps> = ({
       maxWidth="lg"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          {onTest && canEdit && (
+            <Button variant="outline" onClick={handleTest} loading={testing} disabled={saving}>
+              Test Connection
+            </Button>
+          )}
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={handleSave}>
+          <Button variant="primary" onClick={handleSave} loading={saving} disabled={!canEdit}>
             Save Configuration
           </Button>
         </>
       }
     >
       <div className="space-y-4 text-xs">
+        {feedback && (
+          <div
+            className={`p-2.5 rounded border text-xs ${feedback.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+          >
+            {feedback.text}
+          </div>
+        )}
+
         {integration.config.endpoint !== undefined && (
           <div>
             <label className="font-semibold text-slate-700 block mb-1">API Endpoint / Host</label>

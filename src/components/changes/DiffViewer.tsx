@@ -124,8 +124,8 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ diffs = [] }) => {
                               line.type === 'add'
                                 ? 'bg-emerald-50 text-emerald-900 font-medium'
                                 : line.type === 'delete'
-                                ? 'bg-rose-50 text-rose-900'
-                                : 'text-slate-600'
+                                  ? 'bg-rose-50 text-rose-900'
+                                  : 'text-slate-600'
                             )}
                           >
                             {line.text}
@@ -167,11 +167,8 @@ CREATE UNIQUE INDEX idx_checkout_orders_idempotency ON checkout_orders (idempote
 
         {activeTab === 'dependencies' && (
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
-            <p className="font-semibold text-slate-900">Direct Downstream Dependencies:</p>
-            <ul className="list-disc pl-5 text-slate-600 space-y-1">
-              <li><code>@acme/payment-client</code> (v3.2.0) - No breaking signature changes</li>
-              <li><code>pg-pool</code> (v8.11.3) - Connection timeout set to 5000ms</li>
-            </ul>
+            <p className="font-semibold text-slate-900">Downstream Dependencies:</p>
+            <p className="text-slate-500">No dependency impact records available for this diff.</p>
           </div>
         )}
 

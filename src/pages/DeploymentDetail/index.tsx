@@ -1,10 +1,11 @@
 import React from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Rocket, GitPullRequest, Layers, Clock, AlertTriangle, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Rocket, GitPullRequest, Layers, Clock, AlertTriangle, ShieldCheck, AlertCircle, RefreshCw } from 'lucide-react';
 import { useDeployment } from '../../hooks/useDeployments';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { RiskBadge } from '../../components/common/RiskBadge';
 import { Button } from '../../components/common/Button';
+import { Skeleton } from '../../components/common/Skeleton';
 import { RolloutProgressBar } from '../../components/deployments/RolloutProgressBar';
 import { TelemetryCards } from '../../components/deployments/TelemetryCards';
 import { VerificationSignals } from '../../components/deployments/VerificationSignals';
@@ -12,23 +13,69 @@ import { DeploymentTimeline } from '../../components/deployments/DeploymentTimel
 import { DeploymentActions } from '../../components/deployments/DeploymentActions';
 import { LiveTelemetryChart } from '../../components/deployments/LiveTelemetryChart';
 import { SimulateFailureBanner } from '../../components/deployments/SimulateFailureBanner';
+import { isLiveMode } from '../../utils/dataSource';
 
 export const DeploymentDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { deployment, promote, pause, rollback, isSimulatingFailure } = useDeployment(
-    id || 'dep-checkout-284'
-  );
+  const isLive = isLiveMode();
+  const {
+    deployment,
+    loading,
+    error,
+    refetch,
+    promote,
+    pause,
+    rollback,
+  } = useDeployment(id || '');
 
-  if (!deployment) {
+  if (loading) {
     return (
-      <div className="bg-white border border-slate-200 rounded-card p-12 text-center shadow-card">
-        <h3 className="text-base font-semibold text-slate-800">Deployment record not found</h3>
-        <p className="text-xs text-slate-500 mt-1">The requested rollout could not be loaded.</p>
-        <Link to="/deployments" className="mt-4 inline-block">
-          <Button variant="secondary" size="sm">
-            Back to Deployments
-          </Button>
-        </Link>
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-4 w-32" />
+        </div>
+        <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
+          <div className="flex items-center gap-3">
+            <Skeleton className="h-6 w-32" />
+            <Skeleton className="h-6 w-20" />
+            <Skeleton className="h-6 w-24" />
+          </div>
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+        <Skeleton className="h-24 rounded-card" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map(i => (
+            <Skeleton key={i} className="h-28 rounded-card" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !deployment) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-card p-12 text-center shadow-card space-y-4 max-w-lg mx-auto mt-8">
+        <AlertCircle size={36} className="text-rose-500 mx-auto" />
+        <div>
+          <h3 className="text-base font-semibold text-slate-800">
+            {error ? 'Failed to Load Deployment' : 'Deployment Record Not Found'}
+          </h3>
+          <p className="text-xs text-slate-500 mt-1">
+            {error ? error.message : `No deployment matching ID "${id}" could be located.`}
+          </p>
+        </div>
+        <div className="flex items-center justify-center gap-3 pt-2">
+          {error && (
+            <Button variant="outline" size="sm" onClick={() => refetch()} icon={<RefreshCw size={13} />}>
+              Retry
+            </Button>
+          )}
+          <Link to="/deployments">
+            <Button variant="secondary" size="sm">
+              Back to Deployments
+            </Button>
+          </Link>
+        </div>
       </div>
     );
   }
@@ -73,6 +120,11 @@ export const DeploymentDetailPage: React.FC = () => {
               </span>
               <StatusBadge status={deployment.status} size="md" />
               <RiskBadge level={deployment.risk.level} score={deployment.risk.score} showScore size="sm" />
+              {isLive && (
+                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
+                  MongoDB Connected
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs font-mono text-slate-500 pt-1">

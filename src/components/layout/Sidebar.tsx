@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useSimulation } from '../../context/SimulationContext';
+import { useAuth } from '../../context/AuthContext';
 
 interface SidebarProps {
   isCollapsed: boolean;
@@ -38,8 +39,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const location = useLocation();
   const { currentEnvironment, setCurrentEnvironment, incidents, changes } = useSimulation();
+  const { user } = useAuth();
   const [changesOpen, setChangesOpen] = useState(true);
   const [envDropdownOpen, setEnvDropdownOpen] = useState(false);
+
+  const displayName = user?.email?.split('@')[0] ?? 'User';
+  const displaySecondary = user?.email ?? '';
+  const initials = displayName
+    .split(/\s+/)
+    .map(part => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
 
   const activeIncidentsCount = incidents.filter(i => i.status === 'INVESTIGATING' || i.status === 'TRIGGERED').length;
   const highRiskChangesCount = changes.filter(c => c.risk.level === 'HIGH' || c.risk.level === 'CRITICAL').length;
@@ -291,8 +302,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       currentEnvironment === 'PRODUCTION'
                         ? 'bg-emerald-500'
                         : currentEnvironment === 'STAGING'
-                        ? 'bg-amber-500'
-                        : 'bg-blue-500'
+                          ? 'bg-amber-500'
+                          : 'bg-blue-500'
                     )}
                   />
                   <span className="font-medium text-slate-900">{currentEnvironment}</span>
@@ -323,8 +334,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             env === 'PRODUCTION'
                               ? 'bg-emerald-500'
                               : env === 'STAGING'
-                              ? 'bg-amber-500'
-                              : 'bg-blue-500'
+                                ? 'bg-amber-500'
+                                : 'bg-blue-500'
                           )}
                         />
                         {env}
@@ -352,17 +363,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {!isCollapsed ? (
               <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-md hover:bg-white transition-colors">
                 <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-brand-600 to-indigo-500 text-white flex items-center justify-center text-xs font-semibold shrink-0 shadow-sm">
-                  AM
+                  {initials}
                 </div>
                 <div className="flex flex-col min-w-0 flex-1">
-                  <span className="text-xs font-medium text-slate-900 truncate">Alex Morgan</span>
-                  <span className="text-[10px] text-slate-500 truncate">Acme Engineering</span>
+                  <span className="text-xs font-medium text-slate-900 truncate">{displayName}</span>
+                  <span className="text-[10px] text-slate-500 truncate">{displaySecondary}</span>
                 </div>
               </div>
             ) : (
-              <div className="flex justify-center py-1">
+              <div className="flex justify-center py-1" title={displayName}>
                 <div className="w-7 h-7 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-semibold shadow-sm">
-                  AM
+                  {initials}
                 </div>
               </div>
             )}

@@ -1,0 +1,60 @@
+import { AppError } from '../../errors/AppError.js';
+import { ServicesRepository } from './services.repository.js';
+import { ListServicesQuery, ServiceRecord } from './services.types.js';
+import { prometheusClient } from '../../services/prometheusClient.js';
+
+export class ServicesService {
+  public static async listServices(
+    orgId: string,
+    filters?: ListServicesQuery
+  ): Promise<ServiceRecord[]> {
+    return ServicesRepository.list(orgId, filters);
+  }
+
+  public static async getServiceById(id: string): Promise<ServiceRecord> {
+    const service = await ServicesRepository.findById(id);
+    if (!service) {
+      throw AppError.notFound(`Service ${id} in catalog`);
+    }
+    return service;
+  }
+
+  public static async syncServices(orgId: string) {
+    // Live Kubernetes cluster discovery is not implemented; synchronize only registered catalog services.
+    const registeredServices = await ServicesRepository.list(orgId);
+
+    let syncedCount = 0;
+    for (const service of registeredServices) {
+      const telemetry = await prometheusClient.getTelemetry(service.id);
+      let health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL' = 'HEALTHY';
+      if (telemetry.errorRate >= 5.0 || telemetry.p95Latency >= 1000) {
+        health = 'CRITICAL';
+      } else if (telemetry.errorRate >= 2.0 || telemetry.p95Latency >= 500) {
+        health = 'DEGRADED';
+      } else if (telemetry.errorRate >= 1.0 || telemetry.p95Latency >= 300) {
+        health = 'WARNING';
+      }
+
+      service.health = health;
+      service.telemetry.errorRate = telemetry.errorRate;
+      service.telemetry.p95Latency = telemetry.p95Latency;
+      service.telemetry.cpuPercentage = telemetry.cpuUtilization;
+      service.telemetry.memoryPercentage = telemetry.memoryUtilization;
+
+      await ServicesRepository.upsert(service);
+      syncedCount++;
+    }
+
+    const allServices = await ServicesRepository.list(orgId);
+
+    return {
+      discovered: 0,
+      synced: syncedCount,
+      totalServices: allServices.length,
+      discoveryMode: 'UNAVAILABLE_SIMULATED',
+      discoveryMessage:
+        'Kubernetes cluster discovery is not configured; telemetry synchronized for existing registered services only.',
+      telemetrySource: 'SIMULATED_BASELINE',
+    };
+  }
+}

@@ -6,3 +6,5 @@ export * from './policy';
 export * from './telemetry';
 export * from './integration';
 export * from './audit';
+export * from './auth';
+

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Scale, ShieldCheck, Edit, Trash2, CheckCircle2 } from 'lucide-react';
+import { Edit, History } from 'lucide-react';
 import { Policy } from '../../types/policy';
 import { Button } from '../common/Button';
 import { cn } from '../../utils/cn';
@@ -7,9 +7,16 @@ import { cn } from '../../utils/cn';
 interface PolicyCardProps {
   policy: Policy;
   onEdit: (policy: Policy) => void;
+  onViewVersions?: (policy: Policy) => void;
+  canEdit?: boolean;
 }
 
-export const PolicyCard: React.FC<PolicyCardProps> = ({ policy, onEdit }) => {
+export const PolicyCard: React.FC<PolicyCardProps> = ({
+  policy,
+  onEdit,
+  onViewVersions,
+  canEdit = true,
+}) => {
   return (
     <div className="bg-white border border-slate-200/80 rounded-card p-5 shadow-card space-y-4 hover:border-slate-300 transition-colors">
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 border-b border-slate-100 pb-3">
@@ -31,7 +38,23 @@ export const PolicyCard: React.FC<PolicyCardProps> = ({ policy, onEdit }) => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <Button variant="secondary" size="xs" icon={<Edit size={12} />} onClick={() => onEdit(policy)}>
+          {onViewVersions && (
+            <Button
+              variant="outline"
+              size="xs"
+              icon={<History size={12} />}
+              onClick={() => onViewVersions(policy)}
+            >
+              History
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            size="xs"
+            icon={<Edit size={12} />}
+            onClick={() => onEdit(policy)}
+            disabled={!canEdit}
+          >
             Configure
           </Button>
         </div>
@@ -47,18 +70,18 @@ export const PolicyCard: React.FC<PolicyCardProps> = ({ policy, onEdit }) => {
           {policy.rules.map(rule => (
             <div
               key={rule.id}
-              className="p-2.5 bg-slate-50 border border-slate-200/70 rounded-lg flex items-center justify-between text-xs"
+              className="p-2.5 bg-slate-50 border border-slate-200/70 rounded-lg flex items-center justify-between text-xs gap-2"
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-brand-600 shrink-0" />
-                <span className="font-medium text-slate-900">{rule.conditionName}</span>
-                <span className="font-mono text-[11px] text-slate-500 bg-white px-1.5 py-0.2 rounded border border-slate-200">
+                <span className="font-medium text-slate-900 truncate">{rule.conditionName}</span>
+                <span className="font-mono text-[11px] text-slate-500 bg-white px-1.5 py-0.2 rounded border border-slate-200 shrink-0">
                   {rule.field} {rule.operator} {rule.thresholdValue}
                   {rule.unit}
                 </span>
               </div>
 
-              <span className="font-mono text-[11px] font-bold text-brand-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+              <span className="font-mono text-[11px] font-bold text-brand-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200 shrink-0">
                 → {rule.action.replace(/_/g, ' ')}
               </span>
             </div>

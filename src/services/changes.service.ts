@@ -1,125 +1,131 @@
-import type {
-  Change,
-  ChangeStatus,
-  ReleasePolicyRecommendation,
-} from '../types/change';
-
+import { Change, ChangeStatus } from '../types/change';
 import { mockChanges } from '../data/mockChanges';
-import { riskService } from './risk.service';
+import { apiClient } from './apiClient';
+import { isLiveMode } from '../utils/dataSource';
 
-import { policyService } from './policy.service';
-
-import type {
-  TelemetryInput,
-  PolicyDecision,
-} from './policy.service';
+export interface ListChangesParams {
+  status?: string;
+  riskLevel?: string;
+  repository?: string;
+  environment?: string;
+  page?: number;
+  limit?: number;
+}
 
 class ChangesService {
-  private changes: Change[] = [...mockChanges];
+  private demoChanges: Change[] = [...mockChanges];
 
-  async getChanges(): Promise<Change[]> {
-    return Promise.resolve([...this.changes]);
+  async getChanges(params?: ListChangesParams): Promise<Change[]> {
+    if (isLiveMode()) {
+      const queryParams: Record<string, string | number> = {};
+      if (params?.status && params.status !== 'ALL') queryParams.status = params.status;
+      if (params?.riskLevel && params.riskLevel !== 'ALL') queryParams.riskLevel = params.riskLevel;
+      if (params?.repository && params.repository !== 'ALL') queryParams.repository = params.repository;
+      if (params?.environment && params.environment !== 'ALL') queryParams.environment = params.environment;
+      if (params?.page) queryParams.page = params.page;
+      if (params?.limit) queryParams.limit = params.limit;
+
+      return apiClient.get<Change[]>('/changes', { params: queryParams });
+    }
+
+    // Demo mode: Return in-memory changes
+    return Promise.resolve([...this.demoChanges]);
   }
 
-  async getChangeById(
-    id: string
-  ): Promise<Change | undefined> {
-    const found = this.changes.find(
-      c =>
-        c.id === id ||
-        c.id === `pr-${id}` ||
-        c.number === Number(id)
-    );
+  async getChangeById(id: string): Promise<Change> {
+    if (isLiveMode()) {
+      return apiClient.get<Change>(`/changes/${encodeURIComponent(id)}`);
+    }
 
+    // Demo mode: Find in-memory
+    const found = this.demoChanges.find(
+      c => c.id === id || c.id === `pr-${id}` || c.number === Number(id) || String(c.number) === id
+    );
+    if (!found) {
+      throw new Error(`Change record #${id} not found in demo data.`);
+    }
     return Promise.resolve(found);
   }
 
-  async updateChangeStatus(
-    id: string,
-    status: ChangeStatus
-  ): Promise<Change | undefined> {
-    const index = this.changes.findIndex(
-      c =>
-        c.id === id ||
-        c.id === `pr-${id}` ||
-        c.number === Number(id)
-    );
+  async approveChange(id: string): Promise<Change> {
+    if (isLiveMode()) {
+      return apiClient.post<Change>(`/changes/${encodeURIComponent(id)}/approve`);
+    }
 
+    // Demo mode: Mutate local array
+    const index = this.demoChanges.findIndex(
+      c => c.id === id || c.id === `pr-${id}` || c.number === Number(id) || String(c.number) === id
+    );
     if (index !== -1) {
-      this.changes[index] = {
-        ...this.changes[index],
+      this.demoChanges[index] = {
+        ...this.demoChanges[index],
+        status: 'APPROVED',
+        updatedAt: 'Just now',
+      };
+      return Promise.resolve(this.demoChanges[index]);
+    }
+    throw new Error(`Change record #${id} not found to approve.`);
+  }
+
+  async rejectChange(id: string): Promise<Change> {
+    if (isLiveMode()) {
+      return apiClient.post<Change>(`/changes/${encodeURIComponent(id)}/reject`);
+    }
+
+    // Demo mode: Mutate local array
+    const index = this.demoChanges.findIndex(
+      c => c.id === id || c.id === `pr-${id}` || c.number === Number(id) || String(c.number) === id
+    );
+    if (index !== -1) {
+      this.demoChanges[index] = {
+        ...this.demoChanges[index],
+        status: 'REJECTED',
+        updatedAt: 'Just now',
+      };
+      return Promise.resolve(this.demoChanges[index]);
+    }
+    throw new Error(`Change record #${id} not found to reject.`);
+  }
+
+  async updateChangeStatus(id: string, status: ChangeStatus): Promise<Change> {
+    if (isLiveMode()) {
+      // Backend handles status transitions via approve or reject
+      if (status === 'APPROVED') {
+        return this.approveChange(id);
+      }
+      if (status === 'REJECTED') {
+        return this.rejectChange(id);
+      }
+      throw new Error(`Direct status update to ${status} is not supported in Live API mode.`);
+    }
+
+    const index = this.demoChanges.findIndex(
+      c => c.id === id || c.id === `pr-${id}` || c.number === Number(id) || String(c.number) === id
+    );
+    if (index !== -1) {
+      this.demoChanges[index] = {
+        ...this.demoChanges[index],
         status,
         updatedAt: 'Just now',
       };
-
-      return Promise.resolve(this.changes[index]);
+      return Promise.resolve(this.demoChanges[index]);
     }
-
-    return Promise.resolve(undefined);
+    throw new Error(`Change record #${id} not found to update.`);
   }
 
-  async analyzeChange(
-    prNumber: number
-  ): Promise<Change | undefined> {
-    const change = await this.getChangeById(
-      String(prNumber)
-    );
-
-    if (!change) {
-      return undefined;
+  async analyzeChange(body: {
+    title: string;
+    repository: string;
+    authorName?: string;
+    files: Array<{ filename: string; status: string; additions: number; deletions: number; patch?: string }>;
+    sqlContent?: string;
+  }): Promise<Change> {
+    if (isLiveMode()) {
+      return apiClient.post<Change>('/changes/analyze', body);
     }
 
-    const risk = riskService.analyze(change);
-
-    const updatedChange: Change = {
-      ...change,
-
-      risk: {
-        ...change.risk,
-        score: risk.score,
-        level: risk.level,
-        confidence: risk.confidence,
-        summary: risk.summary,
-        reasons: risk.reasons,
-        factors: risk.factors,
-      },
-    };
-
-    return updatedChange;
-  }
-
-  async generatePolicy(
-    prNumber: number
-  ): Promise<ReleasePolicyRecommendation | undefined> {
-    const change = await this.getChangeById(
-      String(prNumber)
-    );
-
-    if (!change) {
-      return undefined;
-    }
-
-    return policyService.generatePolicy(change);
-  }
-
-  async evaluateDeploymentTelemetry(
-    prNumber: number,
-    telemetry: TelemetryInput
-  ): Promise<PolicyDecision | undefined> {
-    const change = await this.getChangeById(
-      String(prNumber)
-    );
-
-    if (!change) {
-      return undefined;
-    }
-
-    const policy = policyService.generatePolicy(change);
-
-    return policyService.evaluateTelemetry(
-      telemetry,
-      policy
-    );
+    // Demo mode: return first demo change
+    return Promise.resolve(this.demoChanges[0]);
   }
 }
 

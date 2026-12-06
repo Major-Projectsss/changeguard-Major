@@ -1,15 +1,62 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
-import { Plus, Trash2, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import { Policy, PolicyRule, PolicyAction } from '../../types/policy';
 
 interface PolicyEditorModalProps {
   isOpen: boolean;
   onClose: () => void;
   policy?: Policy | null;
-  onSave: (policyData: Partial<Policy>) => void;
+  onSave: (policyData: Partial<Policy>) => Promise<void> | void;
 }
+
+const DEFAULT_RULES: PolicyRule[] = [
+  {
+    id: 'r-1',
+    conditionName: 'Risk Score Human Approval Gate',
+    field: 'risk_score',
+    operator: '>',
+    thresholdValue: 80,
+    unit: 'Score',
+    action: 'REQUIRE_HUMAN_APPROVAL',
+    actionDescription: 'Require manual signoff for high risk changes',
+    enabled: true,
+  },
+  {
+    id: 'r-2',
+    conditionName: 'Canary Threshold',
+    field: 'risk_score',
+    operator: '>',
+    thresholdValue: 60,
+    unit: 'Score',
+    action: 'REQUIRE_CANARY',
+    actionDescription: 'Require multi-stage canary rollout',
+    enabled: true,
+  },
+  {
+    id: 'r-3',
+    conditionName: 'Telemetry Anomaly Pause',
+    field: 'error_rate',
+    operator: '>',
+    thresholdValue: 2.0,
+    unit: '%',
+    action: 'PAUSE_ROLLOUT',
+    actionDescription: 'Automatically pause canary traffic progression',
+    enabled: true,
+  },
+  {
+    id: 'r-4',
+    conditionName: 'Critical Breach Rollback',
+    field: 'error_rate',
+    operator: '>',
+    thresholdValue: 5.0,
+    unit: '%',
+    action: 'ROLLBACK_DEPLOYMENT',
+    actionDescription: 'Execute automated rollback to previous revision',
+    enabled: true,
+  },
+];
 
 export const PolicyEditorModal: React.FC<PolicyEditorModalProps> = ({
   isOpen,
@@ -18,57 +65,28 @@ export const PolicyEditorModal: React.FC<PolicyEditorModalProps> = ({
   onSave,
 }) => {
   const [name, setName] = useState(policy?.name || 'Production Guardrail Policy');
-  const [description, setDescription] = useState(policy?.description || 'Enforce release safety thresholds.');
-  const [environment, setEnvironment] = useState<'PRODUCTION' | 'STAGING' | 'ALL'>(policy?.environment || 'PRODUCTION');
-  const [tierScope, setTierScope] = useState<'ALL' | 'TIER_1_ONLY' | 'CRITICAL_SERVICES'>(policy?.tierScope || 'ALL');
-  const [rules, setRules] = useState<PolicyRule[]>(
-    policy?.rules || [
-      {
-        id: 'r-1',
-        conditionName: 'Risk Score Human Approval Gate',
-        field: 'risk_score',
-        operator: '>',
-        thresholdValue: 80,
-        unit: 'Score',
-        action: 'REQUIRE_HUMAN_APPROVAL',
-        actionDescription: 'Require manual signoff for high risk changes',
-        enabled: true,
-      },
-      {
-        id: 'r-2',
-        conditionName: 'Canary Threshold',
-        field: 'risk_score',
-        operator: '>',
-        thresholdValue: 60,
-        unit: 'Score',
-        action: 'REQUIRE_CANARY',
-        actionDescription: 'Require multi-stage canary rollout',
-        enabled: true,
-      },
-      {
-        id: 'r-3',
-        conditionName: 'Telemetry Anomaly Pause',
-        field: 'error_rate',
-        operator: '>',
-        thresholdValue: 2.0,
-        unit: '%',
-        action: 'PAUSE_ROLLOUT',
-        actionDescription: 'Automatically pause canary traffic progression',
-        enabled: true,
-      },
-      {
-        id: 'r-4',
-        conditionName: 'Critical Breach Rollback',
-        field: 'error_rate',
-        operator: '>',
-        thresholdValue: 5.0,
-        unit: '%',
-        action: 'ROLLBACK_DEPLOYMENT',
-        actionDescription: 'Execute automated rollback to previous revision',
-        enabled: true,
-      },
-    ]
+  const [description, setDescription] = useState(
+    policy?.description || 'Enforce release safety thresholds.'
   );
+  const [environment, setEnvironment] = useState<'PRODUCTION' | 'STAGING' | 'ALL'>(
+    policy?.environment || 'PRODUCTION'
+  );
+  const [tierScope, setTierScope] = useState<'ALL' | 'TIER_1_ONLY' | 'CRITICAL_SERVICES'>(
+    policy?.tierScope || 'ALL'
+  );
+  const [rules, setRules] = useState<PolicyRule[]>(policy?.rules || DEFAULT_RULES);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSaveError(null);
+    setName(policy?.name || 'Production Guardrail Policy');
+    setDescription(policy?.description || 'Enforce release safety thresholds.');
+    setEnvironment(policy?.environment || 'PRODUCTION');
+    setTierScope(policy?.tierScope || 'ALL');
+    setRules(policy?.rules ? policy.rules.map(r => ({ ...r })) : DEFAULT_RULES.map(r => ({ ...r })));
+  }, [policy, isOpen]);
 
   const handleAddRule = () => {
     const newRule: PolicyRule = {
@@ -89,21 +107,29 @@ export const PolicyEditorModal: React.FC<PolicyEditorModalProps> = ({
     setRules(rules.filter(r => r.id !== id));
   };
 
-  const handleRuleChange = (id: string, field: keyof PolicyRule, val: any) => {
+  const handleRuleChange = (id: string, field: keyof PolicyRule, val: unknown) => {
     setRules(rules.map(r => (r.id === id ? { ...r, [field]: val } : r)));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSave({
-      name,
-      description,
-      environment,
-      tierScope,
-      rules,
-      rulesCount: rules.length,
-    });
-    onClose();
+    setSaveError(null);
+    try {
+      setSaving(true);
+      await onSave({
+        name,
+        description,
+        environment,
+        tierScope,
+        rules,
+        rulesCount: rules.length,
+      });
+      onClose();
+    } catch (err: unknown) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save policy');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -115,16 +141,22 @@ export const PolicyEditorModal: React.FC<PolicyEditorModalProps> = ({
       maxWidth="3xl"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={handleSubmit}>
+          <Button variant="primary" onClick={handleSubmit} loading={saving}>
             Save Policy Guardrails
           </Button>
         </>
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        {saveError && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded text-rose-700 text-xs">
+            {saveError}
+          </div>
+        )}
+
         {/* Basic Information */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -141,7 +173,7 @@ export const PolicyEditorModal: React.FC<PolicyEditorModalProps> = ({
             <label className="font-semibold text-slate-700 block mb-1">Target Environment</label>
             <select
               value={environment}
-              onChange={e => setEnvironment(e.target.value as any)}
+              onChange={e => setEnvironment(e.target.value as 'PRODUCTION' | 'STAGING' | 'ALL')}
               className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-900"
             >
               <option value="PRODUCTION">Production</option>
@@ -179,7 +211,7 @@ export const PolicyEditorModal: React.FC<PolicyEditorModalProps> = ({
           </div>
 
           <div className="space-y-2 max-h-[260px] overflow-y-auto no-scrollbar">
-            {rules.map((rule, idx) => (
+            {rules.map(rule => (
               <div
                 key={rule.id}
                 className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2"
@@ -210,7 +242,7 @@ export const PolicyEditorModal: React.FC<PolicyEditorModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="text-[10px] text-slate-400 block">Operator & Threshold</label>
+                    <label className="text-[10px] text-slate-400 block">Operator &amp; Threshold</label>
                     <div className="flex items-center gap-1">
                       <select
                         value={rule.operator}

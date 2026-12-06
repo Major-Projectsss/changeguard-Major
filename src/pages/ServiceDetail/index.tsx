@@ -2,39 +2,78 @@ import React from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
-  Layers,
-  Server,
-  Activity,
-  AlertTriangle,
-  Rocket,
   Network,
   Users,
   GitBranch,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { useService } from '../../hooks/useServices';
 import { useDeployments } from '../../hooks/useDeployments';
 import { useIncidents } from '../../hooks/useIncidents';
 import { RiskBadge } from '../../components/common/RiskBadge';
 import { Button } from '../../components/common/Button';
+import { Skeleton } from '../../components/common/Skeleton';
 import { ServiceDependencies } from '../../components/services/ServiceDependencies';
 import { DeploymentTable } from '../../components/deployments/DeploymentTable';
 import { IncidentTable } from '../../components/incidents/IncidentTable';
 
 export const ServiceDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { service } = useService(id || 'srv-checkout');
+  const { service, loading, error, refetch } = useService(id || '');
   const { deployments } = useDeployments();
   const { incidents } = useIncidents();
 
-  if (!service) {
+  if (loading) {
     return (
-      <div className="bg-white border border-slate-200 rounded-card p-12 text-center shadow-card">
-        <h3 className="text-base font-semibold text-slate-800">Service not found</h3>
-        <Link to="/services" className="mt-4 inline-block">
-          <Button variant="secondary" size="sm">
-            Back to Services
-          </Button>
-        </Link>
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-7 w-36 rounded" />
+        </div>
+        <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
+          <div className="flex items-center gap-3">
+            <Skeleton className="h-7 w-48" />
+            <Skeleton className="h-5 w-16 rounded" />
+            <Skeleton className="h-5 w-24 rounded" />
+          </div>
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          {[1, 2, 3, 4, 5].map(i => (
+            <Skeleton key={i} className="h-24 rounded-card" />
+          ))}
+        </div>
+        <Skeleton className="h-48 rounded-card" />
+      </div>
+    );
+  }
+
+  if (error || !service) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-card p-12 text-center shadow-card space-y-4 max-w-lg mx-auto mt-8">
+        <AlertCircle size={36} className="text-rose-500 mx-auto" />
+        <div>
+          <h3 className="text-base font-semibold text-slate-900">
+            {error ? 'Failed to Load Service' : 'Service Not Found'}
+          </h3>
+          <p className="text-xs text-slate-500 mt-1">
+            {error ? error.message : `No service matching ID "${id}" could be located.`}
+          </p>
+        </div>
+        <div className="flex items-center justify-center gap-3 pt-2">
+          {error && (
+            <Button variant="outline" size="sm" onClick={() => refetch()} icon={<RefreshCw size={13} />}>
+              Retry
+            </Button>
+          )}
+          <Link to="/services">
+            <Button variant="secondary" size="sm">
+              Back to Services
+            </Button>
+          </Link>
+        </div>
       </div>
     );
   }

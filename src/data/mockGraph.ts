@@ -1,30 +1,6 @@
-export interface GraphNodeData {
-  id: string;
-  label: string;
-  sublabel: string;
-  type: 'SERVICE' | 'DATABASE' | 'QUEUE' | 'API_GATEWAY' | 'CACHE' | 'THIRD_PARTY';
-  status: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL';
-  risk: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
-  riskScore: number;
-  owner: string;
-  tier: string;
-  dependencies: string[];
-  dependents: string[];
-  lastDeployment: string;
-  incidents: number;
-  x: number;
-  y: number;
-}
+import { GraphNodeData, GraphEdgeData } from '../types/graph';
 
-export interface GraphEdgeData {
-  id: string;
-  source: string;
-  target: string;
-  label?: string;
-  protocol: string;
-  trafficVolume?: string;
-  isHighRiskPath?: boolean;
-}
+export type { GraphNodeData, GraphEdgeData };
 
 export const mockGraphNodes: GraphNodeData[] = [
   {
@@ -39,7 +15,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 1',
     dependencies: ['srv-checkout', 'srv-auth', 'srv-search'],
     dependents: ['Web Storefront', 'Mobile App'],
-    lastDeployment: '2 hours ago',
+    telemetrySummary: 'Demo Simulation • Error 0.01%',
     incidents: 0,
     x: 400,
     y: 60,
@@ -56,7 +32,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 1',
     dependencies: ['srv-payment', 'srv-order', 'db-postgres', 'q-kafka'],
     dependents: ['API Gateway'],
-    lastDeployment: '8 minutes ago',
+    telemetrySummary: 'Demo Simulation • Error 0.04%',
     incidents: 1,
     x: 220,
     y: 190,
@@ -73,7 +49,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 1',
     dependencies: ['cache-redis', 'db-postgres'],
     dependents: ['API Gateway'],
-    lastDeployment: '18 minutes ago',
+    telemetrySummary: 'Demo Simulation • Error 0.01%',
     incidents: 0,
     x: 420,
     y: 190,
@@ -90,7 +66,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 2',
     dependencies: ['db-es'],
     dependents: ['API Gateway'],
-    lastDeployment: '1 hour ago',
+    telemetrySummary: 'Demo Simulation • Error 0.02%',
     incidents: 0,
     x: 620,
     y: 190,
@@ -107,7 +83,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 1',
     dependencies: ['ext-stripe', 'db-postgres'],
     dependents: ['Checkout API'],
-    lastDeployment: '3 days ago',
+    telemetrySummary: 'Demo Simulation • Error 0.02%',
     incidents: 0,
     x: 120,
     y: 330,
@@ -124,7 +100,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 1',
     dependencies: ['db-postgres', 'q-kafka'],
     dependents: ['Checkout API'],
-    lastDeployment: '1 day ago',
+    telemetrySummary: 'Demo Simulation • Error 0.01%',
     incidents: 0,
     x: 320,
     y: 330,
@@ -141,7 +117,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 1',
     dependencies: [],
     dependents: ['Checkout API', 'Payment Service', 'Order Service', 'Auth Service'],
-    lastDeployment: 'Schema DDL Migration (PR #1824)',
+    telemetrySummary: 'Demo Simulation • Schema DDL Migration',
     incidents: 1,
     x: 220,
     y: 470,
@@ -158,7 +134,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 1',
     dependencies: [],
     dependents: ['Auth Service'],
-    lastDeployment: '3 days ago',
+    telemetrySummary: 'Demo Simulation • Error 0.00%',
     incidents: 0,
     x: 460,
     y: 330,
@@ -175,7 +151,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 2',
     dependencies: [],
     dependents: ['Search API'],
-    lastDeployment: '1 week ago',
+    telemetrySummary: 'Demo Simulation • Error 0.00%',
     incidents: 0,
     x: 640,
     y: 330,
@@ -192,7 +168,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'External',
     dependencies: [],
     dependents: ['Payment Service'],
-    lastDeployment: 'Managed by Stripe',
+    telemetrySummary: 'Demo Simulation • External API',
     incidents: 0,
     x: 80,
     y: 470,
@@ -209,7 +185,7 @@ export const mockGraphNodes: GraphNodeData[] = [
     tier: 'Tier 1',
     dependencies: [],
     dependents: ['Order Service', 'Checkout API'],
-    lastDeployment: '2 weeks ago',
+    telemetrySummary: 'Demo Simulation • Error 0.00%',
     incidents: 0,
     x: 400,
     y: 470,

@@ -2,6 +2,7 @@ export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
 export type ChangeStatus =
   | 'AWAITING_REVIEW'
+  | 'AWAITING_SECOND_APPROVAL'
   | 'APPROVED'
   | 'POLICY_BLOCKED'
   | 'CANARY_RECOMMENDED'
@@ -81,7 +82,7 @@ export interface Change {
   author: {
     name: string;
     username: string;
-    avatar: string;
+    avatar?: string;
     isAiAgent?: boolean;
     agentName?: string;
   };

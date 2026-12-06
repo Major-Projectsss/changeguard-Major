@@ -1,6 +1,9 @@
 import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
+import { ProtectedRoute } from './ProtectedRoute';
+import { LoginPage } from '../pages/Auth/LoginPage';
+import { useAuth } from '../context/AuthContext';
 import { DashboardPage } from '../pages/Dashboard';
 import { ChangesPage } from '../pages/Changes';
 import { ChangeDetailPage } from '../pages/ChangeDetail';
@@ -25,9 +28,25 @@ import { NotificationSettings } from '../pages/Settings/NotificationSettings';
 import { AiSettings } from '../pages/Settings/AiSettings';
 
 export const AppRoutes: React.FC = () => {
+  const { isAuthenticated } = useAuth();
+
   return (
     <Routes>
-      <Route path="/" element={<AppShell />}>
+      {/* Public Login Route */}
+      <Route
+        path="/login"
+        element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <LoginPage />}
+      />
+
+      {/* Protected Application Routes */}
+      <Route
+        path="/"
+        element={
+          <ProtectedRoute>
+            <AppShell />
+          </ProtectedRoute>
+        }
+      >
         {/* Default route */}
         <Route index element={<Navigate to="/dashboard" replace />} />
         

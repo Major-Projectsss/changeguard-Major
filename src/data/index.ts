@@ -6,4 +6,3 @@ export * from './mockPolicies';
 export * from './mockMetrics';
 export * from './mockIntegrations';
 export * from './mockAuditEvents';
-export * from './mockGraph';

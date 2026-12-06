@@ -1,79 +1,133 @@
 import { Policy, PolicyRule } from '../types/policy';
 import { mockPolicies } from '../data/mockPolicies';
+import { apiClient } from './apiClient';
+import { isLiveMode } from '../utils/dataSource';
+
+export interface PolicyVersion {
+  id: string;
+  policyId: string;
+  version: number;
+  changedBy: string;
+  changedAt: string;
+  summary: string;
+  snapshot?: Policy;
+}
+
+export interface CreatePolicyPayload {
+  name: string;
+  description?: string;
+  environment?: 'PRODUCTION' | 'STAGING' | 'ALL';
+  tierScope?: 'ALL' | 'TIER_1_ONLY' | 'CRITICAL_SERVICES';
+  status?: 'ACTIVE' | 'DRAFT' | 'PAUSED';
+  enforcementMode?: 'ENFORCING' | 'DRY_RUN';
+  owner?: string;
+  rules: PolicyRule[];
+}
+
+export interface UpdatePolicyPayload {
+  name?: string;
+  description?: string;
+  environment?: 'PRODUCTION' | 'STAGING' | 'ALL';
+  tierScope?: 'ALL' | 'TIER_1_ONLY' | 'CRITICAL_SERVICES';
+  status?: 'ACTIVE' | 'DRAFT' | 'PAUSED';
+  enforcementMode?: 'ENFORCING' | 'DRY_RUN';
+  owner?: string;
+  rules?: PolicyRule[];
+}
 
 class PoliciesService {
-  private policies: Policy[] = [...mockPolicies];
+  private demoPolicies: Policy[] = [...mockPolicies];
 
   async getPolicies(): Promise<Policy[]> {
-    // Simulates GET /api/policies
-    return Promise.resolve([...this.policies]);
+    if (isLiveMode()) {
+      return apiClient.get<Policy[]>('/policies');
+    }
+    return Promise.resolve([...this.demoPolicies]);
   }
 
-  async getPolicyById(id: string): Promise<Policy | undefined> {
-    // Simulates GET /api/policies/:id
-    return Promise.resolve(this.policies.find(p => p.id === id));
+  async getPolicyById(id: string): Promise<Policy> {
+    if (isLiveMode()) {
+      return apiClient.get<Policy>(`/policies/${encodeURIComponent(id)}`);
+    }
+    const found = this.demoPolicies.find(p => p.id === id);
+    if (!found) {
+      throw new Error(`Policy "${id}" not found in demo data.`);
+    }
+    return Promise.resolve(found);
   }
 
-  async createPolicy(policyData: Partial<Policy>): Promise<Policy> {
-    // Simulates POST /api/policies
+  async createPolicy(policyData: CreatePolicyPayload): Promise<Policy> {
+    if (isLiveMode()) {
+      return apiClient.post<Policy>('/policies', policyData);
+    }
+
     const newPolicy: Policy = {
       id: `pol-${Date.now()}`,
       name: policyData.name || 'Custom Safety Policy',
       description: policyData.description || 'Custom release safety rule definitions.',
       environment: policyData.environment || 'PRODUCTION',
       tierScope: policyData.tierScope || 'ALL',
-      status: 'ACTIVE',
+      status: policyData.status || 'ACTIVE',
       rulesCount: (policyData.rules || []).length,
       rules: policyData.rules || [],
       lastUpdatedAt: 'Just now',
       updatedBy: 'Alex Morgan',
-      owner: 'Platform Engineering Team',
+      owner: policyData.owner || 'Platform Engineering Team',
       enforcementMode: policyData.enforcementMode || 'ENFORCING',
     };
-    this.policies.push(newPolicy);
+    this.demoPolicies.unshift(newPolicy);
     return Promise.resolve(newPolicy);
   }
 
-  async updatePolicy(id: string, updates: Partial<Policy>): Promise<Policy | undefined> {
-    // Simulates PUT /api/policies/:id
-    const index = this.policies.findIndex(p => p.id === id);
-    if (index !== -1) {
-      this.policies[index] = {
-        ...this.policies[index],
-        ...updates,
-        rulesCount: updates.rules ? updates.rules.length : this.policies[index].rulesCount,
-        lastUpdatedAt: 'Just now',
-        updatedBy: 'Alex Morgan',
-      };
-      return Promise.resolve(this.policies[index]);
+  async updatePolicy(id: string, updates: UpdatePolicyPayload): Promise<Policy> {
+    if (isLiveMode()) {
+      return apiClient.put<Policy>(`/policies/${encodeURIComponent(id)}`, updates);
     }
-    return Promise.resolve(undefined);
+
+    const index = this.demoPolicies.findIndex(p => p.id === id);
+    if (index === -1) {
+      throw new Error(`Policy "${id}" not found in demo data.`);
+    }
+
+    this.demoPolicies[index] = {
+      ...this.demoPolicies[index],
+      ...updates,
+      rulesCount: updates.rules ? updates.rules.length : this.demoPolicies[index].rulesCount,
+      lastUpdatedAt: 'Just now',
+      updatedBy: 'Alex Morgan',
+    };
+    return Promise.resolve(this.demoPolicies[index]);
   }
 
-  async addRule(policyId: string, rule: Omit<PolicyRule, 'id'>): Promise<Policy | undefined> {
-    const policy = this.policies.find(p => p.id === policyId);
-    if (policy) {
-      const newRule: PolicyRule = {
-        ...rule,
-        id: `rule-${Date.now()}`,
-      };
-      policy.rules.push(newRule);
-      policy.rulesCount = policy.rules.length;
-      policy.lastUpdatedAt = 'Just now';
-      return Promise.resolve({ ...policy });
+  async updateRules(id: string, rules: PolicyRule[]): Promise<Policy> {
+    if (isLiveMode()) {
+      return apiClient.patch<Policy>(`/policies/${encodeURIComponent(id)}/rules`, { rules });
     }
-    return Promise.resolve(undefined);
+
+    return this.updatePolicy(id, { rules });
   }
 
-  async deleteRule(policyId: string, ruleId: string): Promise<Policy | undefined> {
-    const policy = this.policies.find(p => p.id === policyId);
-    if (policy) {
-      policy.rules = policy.rules.filter(r => r.id !== ruleId);
-      policy.rulesCount = policy.rules.length;
-      policy.lastUpdatedAt = 'Just now';
-      return Promise.resolve({ ...policy });
+  async getVersions(id: string): Promise<PolicyVersion[]> {
+    if (isLiveMode()) {
+      return apiClient.get<PolicyVersion[]>(`/policies/${encodeURIComponent(id)}/versions`);
     }
-    return Promise.resolve(undefined);
+
+    const policy = this.demoPolicies.find(p => p.id === id);
+    return Promise.resolve(
+      policy
+        ? [
+            {
+              id: `ver-${id}-1`,
+              policyId: id,
+              version: 1,
+              changedBy: policy.updatedBy,
+              changedAt: policy.lastUpdatedAt,
+              summary: 'Initial policy revision (demo)',
+              snapshot: policy,
+            },
+          ]
+        : []
+    );
   }
 }
 

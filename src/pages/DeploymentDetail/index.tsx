@@ -13,11 +13,13 @@ import { DeploymentTimeline } from '../../components/deployments/DeploymentTimel
 import { DeploymentActions } from '../../components/deployments/DeploymentActions';
 import { LiveTelemetryChart } from '../../components/deployments/LiveTelemetryChart';
 import { SimulateFailureBanner } from '../../components/deployments/SimulateFailureBanner';
+import { useBackendReadiness } from '../../hooks/useBackendReadiness';
 import { isLiveMode } from '../../utils/dataSource';
 
 export const DeploymentDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const isLive = isLiveMode();
+  const { ready, isMongoConnected } = useBackendReadiness();
   const {
     deployment,
     loading,
@@ -103,11 +105,13 @@ export const DeploymentDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Interactive Presentation Demo Failure Simulator Banner */}
-      <SimulateFailureBanner
-        deploymentId={deployment.id}
-        status={deployment.status}
-      />
+      {/* Interactive Presentation Demo Failure Simulator Banner (Demo Mode only) */}
+      {!isLive && (
+        <SimulateFailureBanner
+          deploymentId={deployment.id}
+          status={deployment.status}
+        />
+      )}
 
       {/* Main Header / Production Control Room Bar */}
       <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
@@ -120,9 +124,15 @@ export const DeploymentDetailPage: React.FC = () => {
               </span>
               <StatusBadge status={deployment.status} size="md" />
               <RiskBadge level={deployment.risk.level} score={deployment.risk.score} showScore size="sm" />
-              {isLive && (
-                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-                  MongoDB Connected
+              {isLive && ready && (
+                <span
+                  className={
+                    isMongoConnected
+                      ? 'text-[10px] font-mono font-semibold px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded'
+                      : 'text-[10px] font-mono font-semibold px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200 rounded'
+                  }
+                >
+                  {isMongoConnected ? 'MongoDB Connected' : 'Memory Fallback Active'}
                 </span>
               )}
             </div>
@@ -170,7 +180,13 @@ export const DeploymentDetailPage: React.FC = () => {
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 font-mono">
             Production Telemetry Health Snapshot
           </h3>
-          <span className="text-[11px] font-mono text-emerald-700">Live Prometheus Ingestion</span>
+          <span className="text-[11px] font-mono text-slate-500">
+            {isLive
+              ? deployment.telemetryHistory.length > 0
+                ? 'Stored Telemetry Snapshot'
+                : 'No External Telemetry Connected'
+              : 'Simulated Prometheus Telemetry'}
+          </span>
         </div>
         <TelemetryCards
           errorRate={deployment.currentTelemetry.errorRate}
@@ -186,7 +202,10 @@ export const DeploymentDetailPage: React.FC = () => {
 
       {/* Grid: Verification Signals & Execution Timeline */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <VerificationSignals signals={deployment.signals} />
+        <VerificationSignals
+          signals={deployment.signals}
+          sourceLabel={isLive ? 'Stored Verification Signals' : 'Prometheus Telemetry Stream'}
+        />
         <DeploymentTimeline timeline={deployment.timeline} />
       </div>
     </div>

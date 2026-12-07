@@ -19,6 +19,7 @@ export interface ChangeAnalysisInput {
   sqlContent?: string;
   hasCiTests?: boolean;
   serviceId?: string;
+  hasDependencyData?: boolean;
 }
 
 export interface RiskFactorItem {
@@ -112,6 +113,7 @@ export class RiskScoringEngine {
     });
 
     // Factor 2: Blast Radius
+    const dependencyAvailable = input.hasDependencyData ?? impact.servicesCount > 0;
     factors.push({
       id: 'factor-blast',
       name: 'Dependency & Blast Radius',
@@ -119,12 +121,12 @@ export class RiskScoringEngine {
       weight: 'HIGH',
       description: impact.servicesCount > 0
         ? `Propagates across ${impact.servicesCount} service(s) and ${impact.databasesCount} database(s).`
-        : 'No registered service dependency topology mapped for this repository.',
+        : 'Blast-radius analysis is incomplete: no registered service dependency data is mapped for this repository.',
       details: impact.affectedServices.length > 0
         ? impact.affectedServices.map(
             (s) => `${s.name} (${s.tier}) - ${s.relationship} connection (score: ${s.blastRadiusScore})`
           )
-        : ['Register the service and its dependencies in the Service Catalog to compute blast radius propagation.'],
+        : ['Register the service and its dependencies in the Service Catalog to compute full blast-radius propagation. Impact is unknown, not zero.'],
     });
 
     // Factor 3: Size & Complexity
@@ -273,11 +275,40 @@ export class RiskScoringEngine {
     if (impact.overallScore >= 70) {
       reasons.push(`High blast radius touching ${impact.servicesCount} services.`);
     }
+    if (!dependencyAvailable) {
+      reasons.push('Blast-radius analysis is incomplete because no registered dependency data exists for this repository.');
+    }
     if (!hasTestFiles) {
       reasons.push('No regression test files were updated.');
     }
     if (reasons.length === 0) {
       reasons.push('Low-risk application update with verified regression safeguards.');
+    }
+
+    const requiredSignals: FullRiskAnalysisOutput['policyRecommendation']['requiredSignals'] = [
+      {
+        name: 'Canary HTTP Error Rate',
+        metric: 'http_error_rate_pct',
+        operator: '<',
+        threshold: '1.0%',
+        targetValue: '0.05%',
+      },
+      {
+        name: 'P95 Transaction Latency',
+        metric: 'p95_latency_ms',
+        operator: '<=',
+        threshold: '250ms',
+        targetValue: '180ms',
+      },
+    ];
+    if (hasSqlMigration) {
+      requiredSignals.push({
+        name: 'PostgreSQL Active Lock Count',
+        metric: 'pg_active_locks',
+        operator: '<=',
+        threshold: '15',
+        targetValue: '2',
+      });
     }
 
     return {
@@ -289,7 +320,7 @@ export class RiskScoringEngine {
       factors,
       analysis: {
         overview: `ChangeGuard automated change analysis for ${input.repository}: ${input.title}.`,
-        technicalDetails: `Identified ${totalFiles} changed file(s) with ${totalAdditions} additions and ${totalDeletions} deletions. Analyzed SQL migration footprint, dependency blast radius, and historical regression telemetry.`,
+        technicalDetails: `Identified ${totalFiles} changed file(s) with ${totalAdditions} additions and ${totalDeletions} deletions. ${dependencyAvailable ? `Evaluated dependency blast radius across ${impact.servicesCount} service(s).` : 'Dependency blast radius incomplete (no mapped service dependencies).'}` ,
         identifiedRisks: reasons,
         recommendedVerification: `Mandate progressive ${strategy} rollout with ${windowMin}-minute verification windows monitoring P95 latency and error rate.`,
         generatedAt: new Date().toISOString(),
@@ -300,29 +331,7 @@ export class RiskScoringEngine {
         strategy,
         stages,
         verificationWindowMinutes: windowMin,
-        requiredSignals: [
-          {
-            name: 'Canary HTTP Error Rate',
-            metric: 'http_error_rate_pct',
-            operator: '<',
-            threshold: '1.0%',
-            targetValue: '0.05%',
-          },
-          {
-            name: 'P95 Transaction Latency',
-            metric: 'p95_latency_ms',
-            operator: '<=',
-            threshold: '250ms',
-            targetValue: '180ms',
-          },
-          {
-            name: 'PostgreSQL Active Lock Count',
-            metric: 'pg_active_locks',
-            operator: '<=',
-            threshold: '15',
-            targetValue: '2',
-          },
-        ],
+        requiredSignals,
         humanApprovalRequired: humanApproval,
         approvalReason: humanApproval
           ? `Change classified as ${level} risk (score ${compositeScore}/100) requiring Platform/SRE approval before deployment.`

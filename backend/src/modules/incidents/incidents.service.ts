@@ -26,8 +26,8 @@ export class IncidentsService {
     return incidents;
   }
 
-  public static async getIncidentById(id: string): Promise<IncidentRecord> {
-    const incident = await IncidentsRepository.findById(id);
+  public static async getIncidentById(id: string, orgId?: string): Promise<IncidentRecord> {
+    const incident = await IncidentsRepository.findById(id, orgId);
     if (!incident) {
       throw AppError.notFound(`Incident ${id}`);
     }
@@ -49,7 +49,12 @@ export class IncidentsService {
     body: UpdateStatusBody,
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<IncidentRecord> {
-    const updated = await IncidentsRepository.updateStatus(id, body.status, body.comment);
+    const updated = await IncidentsRepository.updateStatus(
+      id,
+      body.status,
+      body.comment,
+      user.organizationId
+    );
 
     await AuditWriter.record({
       organizationId: updated.organizationId,
@@ -65,7 +70,11 @@ export class IncidentsService {
     return updated;
   }
 
-  public static async updateRca(id: string, rca: UpdateRcaBody): Promise<IncidentRecord> {
-    return IncidentsRepository.updateRca(id, rca);
+  public static async updateRca(
+    id: string,
+    rca: UpdateRcaBody,
+    orgId?: string
+  ): Promise<IncidentRecord> {
+    return IncidentsRepository.updateRca(id, rca, orgId);
   }
 }

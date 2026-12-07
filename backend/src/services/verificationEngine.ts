@@ -18,6 +18,7 @@ export interface SignalEvaluationOutput {
 export interface VerificationEvaluationResult {
   deploymentId: string;
   overallHealth: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL';
+  telemetryStatus: 'LIVE_VERIFIED' | 'SIMULATED' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
   signals: SignalEvaluationOutput[];
   actionRequired: 'NONE' | 'AUTONOMOUS_PAUSE' | 'AUTONOMOUS_ROLLBACK';
   breachReason?: string;
@@ -29,19 +30,62 @@ export class VerificationEngine {
 
   public static async evaluateDeployment(
     deploymentId: string,
-    toleranceWindowMs = 60000 // 60s sustained breach tolerance (PRD Section 12.3)
+    toleranceWindowMs = 60000,
+    orgId?: string
   ): Promise<VerificationEvaluationResult> {
-    const deployment = await db.getDeploymentById(deploymentId);
-    const telemetry = await prometheusClient.getTelemetry(deploymentId);
+    const deployment = await db.getDeploymentById(deploymentId, orgId);
+    const resolvedOrgId = deployment?.organizationId || orgId || '';
+    const resolved = await prometheusClient.resolveTelemetry(
+      resolvedOrgId,
+      deploymentId,
+      deployment?.serviceName || ''
+    );
 
-    const evaluatedSignals: SignalEvaluationOutput[] = [];
-    let hasFailedSignal = false;
-    let criticalError = false;
+    const nowIso = new Date().toISOString();
 
-    // Check for stale telemetry (>90s)
-    if (telemetry.isStale) {
-      hasFailedSignal = true;
+    if (!resolved.configured || !resolved.telemetry || resolved.source === 'UNAVAILABLE_ERROR') {
+      const reason =
+        resolved.message ||
+        'Telemetry verification unavailable: Prometheus provider is not configured.';
+      const emptyTelemetry: PrometheusTelemetry = {
+        errorRate: 0,
+        p95Latency: 0,
+        requestsPerMinute: 0,
+        cpuUtilization: 0,
+        memoryUtilization: 0,
+        capturedAt: nowIso,
+        isStale: true,
+        telemetryStatus: resolved.source,
+        message: reason,
+      };
+
+      const unavailableSignals: SignalEvaluationOutput[] = (deployment?.signals || []).map((sig) => ({
+        id: sig.id,
+        name: sig.name,
+        metricKey: sig.metricKey,
+        status: 'WARNING',
+        currentValue: 0,
+        threshold: sig.threshold,
+        unit: sig.unit,
+        evaluatedAt: nowIso,
+        isStale: true,
+      }));
+
+      return {
+        deploymentId,
+        overallHealth: 'DEGRADED',
+        telemetryStatus: resolved.source,
+        signals: unavailableSignals,
+        actionRequired: 'NONE',
+        breachReason: reason,
+        telemetry: emptyTelemetry,
+      };
     }
+
+    const telemetry = resolved.telemetry;
+    const evaluatedSignals: SignalEvaluationOutput[] = [];
+    let hasFailedSignal = telemetry.isStale;
+    let criticalError = false;
 
     if (deployment?.signals) {
       for (const sig of deployment.signals) {
@@ -77,19 +121,17 @@ export class VerificationEngine {
           currentValue: currentVal,
           threshold: sig.threshold,
           unit: sig.unit,
-          evaluatedAt: new Date().toISOString(),
+          evaluatedAt: nowIso,
           isStale: telemetry.isStale,
         });
       }
     }
 
-    // Determine overall health
     let overallHealth: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL' = 'HEALTHY';
     if (criticalError) overallHealth = 'CRITICAL';
     else if (hasFailedSignal) overallHealth = 'DEGRADED';
     else if (evaluatedSignals.some((s) => s.status === 'WARNING')) overallHealth = 'WARNING';
 
-    // Evaluate sustained breach tolerance window
     let actionRequired: 'NONE' | 'AUTONOMOUS_PAUSE' | 'AUTONOMOUS_ROLLBACK' = 'NONE';
     let breachReason: string | undefined;
 
@@ -114,9 +156,51 @@ export class VerificationEngine {
       this.breachTimestamps.delete(deploymentId);
     }
 
+    // Persist telemetry verification snapshot when deployment exists in DB
+    if (deployment) {
+      const snapshot = {
+        timestamp: nowIso,
+        errorRate: telemetry.errorRate,
+        p95Latency: telemetry.p95Latency,
+        requestsPerMinute: telemetry.requestsPerMinute,
+        cpuUtilization: telemetry.cpuUtilization,
+        memoryUtilization: telemetry.memoryUtilization,
+        canaryTrafficPercentage: deployment.currentTrafficPercentage,
+      };
+      const updatedHistory = [...(deployment.telemetryHistory || []), snapshot].slice(-30);
+      const updatedSignals = (deployment.signals || []).map((sig) => {
+        const evalMatch = evaluatedSignals.find((e) => e.id === sig.id);
+        return evalMatch
+          ? {
+              ...sig,
+              currentValue: evalMatch.currentValue,
+              status: evalMatch.status,
+              evaluatedAt: evalMatch.evaluatedAt,
+            }
+          : sig;
+      });
+      await db.updateDeploymentState(
+        deployment.id,
+        deployment.status,
+        {
+          currentTelemetry: {
+            errorRate: telemetry.errorRate,
+            p95Latency: telemetry.p95Latency,
+            requestsPerMinute: telemetry.requestsPerMinute,
+            cpuUtilization: telemetry.cpuUtilization,
+            memoryUtilization: telemetry.memoryUtilization,
+          },
+          telemetryHistory: updatedHistory,
+          signals: updatedSignals,
+        },
+        resolvedOrgId || undefined
+      );
+    }
+
     return {
       deploymentId,
       overallHealth,
+      telemetryStatus: resolved.source,
       signals: evaluatedSignals,
       actionRequired,
       breachReason,
@@ -127,19 +211,24 @@ export class VerificationEngine {
   public static async executeAutonomousAction(
     deploymentId: string,
     action: 'AUTONOMOUS_PAUSE' | 'AUTONOMOUS_ROLLBACK',
-    reason: string
+    reason: string,
+    orgId?: string
   ): Promise<void> {
-    const deployment = await db.getDeploymentById(deploymentId);
+    const deployment = await db.getDeploymentById(deploymentId, orgId);
     if (!deployment) return;
 
     if (action === 'AUTONOMOUS_PAUSE') {
       await argoClient.pauseRollout(deployment.serviceName, reason);
-      await db.updateDeploymentState(deploymentId, 'PAUSED', {
-        pausedReason: reason,
-        health: 'DEGRADED',
-      });
+      await db.updateDeploymentState(
+        deploymentId,
+        'PAUSED',
+        {
+          pausedReason: reason,
+          health: 'DEGRADED',
+        },
+        deployment.organizationId
+      );
 
-      // Automatically create incident record (PRD FR-INC-002)
       await db.createIncident({
         organization_id: deployment.organizationId,
         code: `INC-${Math.floor(100 + Math.random() * 900)}`,
@@ -154,35 +243,54 @@ export class VerificationEngine {
         rca_recommendation: 'Inspect database connection saturation and error logs before resuming canary progression.',
         peak_error_rate: `${deployment.currentTelemetry.errorRate}%`,
         peak_p95_latency: `${deployment.currentTelemetry.p95Latency}ms`,
-        impacted_requests: 140,
-        impacted_users: 85,
+        impacted_requests: 0,
+        impacted_users: 0,
       });
 
-      // Write audit event
       await AuditWriter.record({
         organizationId: deployment.organizationId,
         actor: { name: 'ChangeGuard', type: 'POLICY_ENGINE' },
         action: 'DEPLOYMENT_PAUSED',
         actionTitle: 'Deployment paused automatically',
-        resource: { type: 'DEPLOYMENT', id: deployment.id, name: `${deployment.serviceName} (${deployment.version})` },
+        resource: {
+          type: 'DEPLOYMENT',
+          id: deployment.id,
+          name: `${deployment.serviceName} (${deployment.version})`,
+        },
         result: 'WARNING',
         source: 'POLICY_ENGINE',
         details: reason,
       });
     } else if (action === 'AUTONOMOUS_ROLLBACK') {
-      await argoClient.rollbackRollout(deployment.serviceName, deployment.previousVersion);
-      await db.updateDeploymentState(deploymentId, 'ROLLED_BACK', {
-        rollbackReason: reason,
-        health: 'HEALTHY',
-        currentTrafficPercentage: 0,
-      });
+      const rollbackOutcome = await argoClient.rollbackRollout(
+        deployment.serviceName,
+        deployment.previousVersion
+      );
+      if (!rollbackOutcome.succeeded) {
+        return;
+      }
+
+      await db.updateDeploymentState(
+        deploymentId,
+        'ROLLED_BACK',
+        {
+          rollbackReason: reason,
+          health: 'HEALTHY',
+          currentTrafficPercentage: 0,
+        },
+        deployment.organizationId
+      );
 
       await AuditWriter.record({
         organizationId: deployment.organizationId,
         actor: { name: 'ChangeGuard', type: 'POLICY_ENGINE' },
         action: 'ROLLBACK_EXECUTED',
         actionTitle: 'Autonomous rollback executed',
-        resource: { type: 'DEPLOYMENT', id: deployment.id, name: `${deployment.serviceName} (${deployment.version})` },
+        resource: {
+          type: 'DEPLOYMENT',
+          id: deployment.id,
+          name: `${deployment.serviceName} (${deployment.version})`,
+        },
         result: 'SUCCESS',
         source: 'POLICY_ENGINE',
         details: reason,

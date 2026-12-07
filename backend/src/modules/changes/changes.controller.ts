@@ -50,10 +50,25 @@ export class ChangesController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const rejected = await ChangesService.rejectChange(request.params.id, request.user!.organizationId);
+    const rejected = await ChangesService.rejectChange(
+      request.params.id,
+      request.user!.organizationId,
+      request.user!
+    );
     return reply.status(200).send({
       data: rejected,
       message: 'Change rejected',
     });
+  }
+
+  public static async getEvaluations(
+    request: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply
+  ) {
+    const evaluations = await ChangesService.getEvaluationsForChange(
+      request.params.id,
+      request.user!.organizationId
+    );
+    return reply.status(200).send({ data: evaluations });
   }
 }

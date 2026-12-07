@@ -19,15 +19,27 @@ interface LiveTelemetryChartProps {
 export const LiveTelemetryChart: React.FC<LiveTelemetryChartProps> = ({
   telemetryHistory = [],
 }) => {
-  const chartData = telemetryHistory.length > 0
-    ? telemetryHistory
-    : [
-        { timestamp: '10:42', errorRate: 0.21, p95Latency: 165 },
-        { timestamp: '10:44', errorRate: 0.28, p95Latency: 172 },
-        { timestamp: '10:46', errorRate: 0.35, p95Latency: 178 },
-        { timestamp: '10:48', errorRate: 0.39, p95Latency: 180 },
-        { timestamp: '10:50', errorRate: 0.42, p95Latency: 182 },
-      ];
+  const chartData = telemetryHistory;
+
+  if (chartData.length === 0) {
+    return (
+      <div className="bg-white border border-slate-200/80 rounded-card p-5 shadow-card">
+        <div className="mb-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-900 font-mono">
+            Rollout Error Rate &amp; P95 Latency Trend
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Real-time error % and latency trajectory compared against automated rollback thresholds
+          </p>
+        </div>
+        <div className="h-[220px] flex items-center justify-center border border-dashed border-slate-200 rounded-lg bg-slate-50/50 text-center px-6">
+          <p className="text-xs text-slate-500">
+            No telemetry time-series samples have been recorded for this deployment yet.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const CustomTooltip = ({ active, payload, label }: any) => {
     if (active && payload && payload.length) {

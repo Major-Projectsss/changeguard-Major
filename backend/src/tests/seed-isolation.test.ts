@@ -73,9 +73,9 @@ describe('Seed-System Isolation, Neutral Defaults & Authentication Integrity', (
             NODE_ENV: 'test',
             CG_TEST_MODE: 'true',
             MONGODB_URI: prodUri,
-            MONGODB_TEST_URI: undefined,
+            MONGODB_TEST_URI: '',
             MONGODB_DB_NAME: 'changeguard',
-            MONGODB_TEST_DB_NAME: undefined,
+            MONGODB_TEST_DB_NAME: '',
         });
         assert.equal(testWithoutTestUri.isTestRuntime, true);
         assert.equal(testWithoutTestUri.mongodbUri, 'mongodb://127.0.0.1:27017/changeguard_test');

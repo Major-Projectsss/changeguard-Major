@@ -7,8 +7,53 @@ export interface IntegrationTestResult {
   connected?: boolean;
   ok?: boolean;
   status?: string;
+  mode?: string;
   latencyMs?: number;
   message?: string;
+}
+
+export interface GitHubRepositoryMapping {
+  id: string;
+  organizationId: string;
+  fullName: string;
+  owner: string;
+  name: string;
+  installationId?: string;
+  defaultBranch: string;
+  environment: 'PRODUCTION' | 'STAGING' | 'DEVELOPMENT';
+  serviceId?: string;
+  serviceName?: string;
+  webhookActive: boolean;
+  lastSyncAt?: string;
+  lastDeliveryId?: string;
+}
+
+export interface GitHubRepositoriesResponse {
+  mapped: GitHubRepositoryMapping[];
+  availableFromGitHub: Array<{
+    id: number;
+    fullName: string;
+    name: string;
+    private: boolean;
+    defaultBranch: string;
+    htmlUrl: string;
+  }>;
+  githubAppConfigured: boolean;
+  githubError?: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  deliveryId: string;
+  event: string;
+  action: string;
+  repository: string;
+  prNumber?: number;
+  status: 'RECEIVED' | 'PROCESSING' | 'PROCESSED' | 'IGNORED' | 'REJECTED' | 'FAILED';
+  changeId?: string;
+  error?: string;
+  receivedAt: string;
+  processedAt?: string;
 }
 
 class IntegrationsService {
@@ -48,6 +93,40 @@ class IntegrationsService {
       latencyMs: 38,
       message: 'Demo connector heartbeat verified.',
     });
+  }
+
+  async listGitHubRepositories(includeInstallationRepos = true): Promise<GitHubRepositoriesResponse> {
+    if (!isLiveMode()) {
+      return {
+        mapped: [],
+        availableFromGitHub: [],
+        githubAppConfigured: false,
+      };
+    }
+    return apiClient.get<GitHubRepositoriesResponse>('/github/repositories', {
+      params: { includeInstallationRepos: includeInstallationRepos ? 'true' : 'false' },
+    });
+  }
+
+  async registerGitHubRepository(payload: {
+    fullName: string;
+    installationId?: string;
+    defaultBranch?: string;
+    environment?: 'PRODUCTION' | 'STAGING' | 'DEVELOPMENT';
+    serviceId?: string;
+    serviceName?: string;
+  }): Promise<GitHubRepositoryMapping> {
+    if (!isLiveMode()) {
+      throw new Error('Repository registration is only available in Live API mode.');
+    }
+    return apiClient.post<GitHubRepositoryMapping>('/github/repositories', payload);
+  }
+
+  async listWebhookDeliveries(): Promise<WebhookDelivery[]> {
+    if (!isLiveMode()) {
+      return [];
+    }
+    return apiClient.get<WebhookDelivery[]>('/webhook/deliveries');
   }
 }
 

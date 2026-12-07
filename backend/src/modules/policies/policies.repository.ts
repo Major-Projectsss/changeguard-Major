@@ -26,7 +26,7 @@ export class PoliciesRepository {
     return db.updatePolicy(id, updates, actorName, orgId);
   }
 
-  public static async getVersions(policyId: string): Promise<PolicyVersion[]> {
-    return db.getPolicyVersions(policyId);
+  public static async getVersions(policyId: string, orgId?: string): Promise<PolicyVersion[]> {
+    return db.getPolicyVersions(policyId, orgId);
   }
 }

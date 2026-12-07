@@ -8,6 +8,35 @@ export interface InviteMemberPayload {
   role: UserRole;
 }
 
+export interface InvitationSummary {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  status: 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED';
+  expiresAt: string;
+}
+
+export interface ValidateInvitationResult {
+  valid: boolean;
+  status: 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED' | 'INVALID' | 'UNUSABLE';
+  code?: string;
+  message: string;
+  invitation?: {
+    name: string;
+    email: string;
+    role: UserRole;
+    organizationName: string;
+    expiresAt: string;
+  };
+}
+
+export interface AcceptInvitationPayload {
+  token: string;
+  password: string;
+  confirmPassword: string;
+}
+
 const DEMO_MEMBERS: User[] = [
   {
     id: 'usr-1',
@@ -71,9 +100,9 @@ class TeamService {
     return Promise.resolve([...this.demoMembers]);
   }
 
-  async inviteMember(payload: InviteMemberPayload): Promise<User> {
+  async inviteMember(payload: InviteMemberPayload): Promise<InvitationSummary | User> {
     if (isLiveMode()) {
-      return apiClient.post<User>('/team/invite', payload);
+      return apiClient.post<InvitationSummary>('/team/invite', payload);
     }
 
     const member: User = {
@@ -88,6 +117,16 @@ class TeamService {
     };
     this.demoMembers.push(member);
     return Promise.resolve(member);
+  }
+
+  async validateInvitation(token: string): Promise<ValidateInvitationResult> {
+    return apiClient.get<ValidateInvitationResult>('/team/validate-invitation', {
+      params: { token },
+    });
+  }
+
+  async acceptInvitation(payload: AcceptInvitationPayload): Promise<User> {
+    return apiClient.post<User>('/team/accept-invitation', payload);
   }
 
   async updateMemberRole(userId: string, role: UserRole): Promise<User> {

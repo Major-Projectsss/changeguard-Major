@@ -125,4 +125,20 @@ export interface Change {
   updatedAt: string;
   environment: 'PRODUCTION' | 'STAGING' | 'DEVELOPMENT';
   diffs?: DiffFile[];
+  externalUrl?: string;
+  policyEvaluation?: {
+    decision: 'PROMOTE' | 'PAUSE' | 'BLOCK';
+    reason: string;
+    evaluatedAt: string;
+    requiredApprovals: number;
+    policyEvaluations: Array<{
+      policyId: string;
+      policyName: string;
+      policyVersion: number;
+      enforcementMode: 'ENFORCING' | 'DRY_RUN';
+      decision: 'PROMOTE' | 'PAUSE' | 'BLOCK';
+      reason: string;
+      triggeredRulesCount: number;
+    }>;
+  };
 }

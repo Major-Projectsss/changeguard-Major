@@ -12,6 +12,7 @@ export interface CreateDeploymentBody {
   changeAuthor: string;
   repository: string;
   commitHash: string;
+  dryRun?: boolean;
 }
 
 export interface PauseDeploymentBody {

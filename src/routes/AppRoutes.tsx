@@ -3,6 +3,7 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
 import { ProtectedRoute } from './ProtectedRoute';
 import { LoginPage } from '../pages/Auth/LoginPage';
+import { AcceptInvitation } from '../pages/AcceptInvitation';
 import { useAuth } from '../context/AuthContext';
 import { DashboardPage } from '../pages/Dashboard';
 import { ChangesPage } from '../pages/Changes';
@@ -37,6 +38,9 @@ export const AppRoutes: React.FC = () => {
         path="/login"
         element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <LoginPage />}
       />
+
+      {/* Public Team Invitation Acceptance Route */}
+      <Route path="/accept-invitation" element={<AcceptInvitation />} />
 
       {/* Protected Application Routes */}
       <Route

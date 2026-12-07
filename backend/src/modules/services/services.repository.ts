@@ -9,8 +9,8 @@ export class ServicesRepository {
     return db.listServices(orgId, filters);
   }
 
-  public static async findById(id: string): Promise<Service | null> {
-    return db.getServiceById(id);
+  public static async findById(id: string, orgId?: string): Promise<Service | null> {
+    return db.getServiceById(id, orgId);
   }
 
   public static async upsert(service: Service): Promise<Service> {

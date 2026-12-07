@@ -1,14 +1,27 @@
 import { FastifyPluginAsync } from 'fastify';
 import { TeamController } from './team.controller.js';
 import { authenticate, requireRole } from '../../middleware/auth.middleware.js';
-import { validateBody } from '../../middleware/validate.middleware.js';
+import { validateBody, validateQuery } from '../../middleware/validate.middleware.js';
 import { TeamValidator } from './team.validator.js';
 
 export const teamRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get(
     '/api/v1/team',
-    { preHandler: [authenticate, requireRole(['ADMIN', 'PLATFORM_ENGINEER'])] },
+    {
+      preHandler: [
+        authenticate,
+        requireRole(['ADMIN', 'PLATFORM_ENGINEER', 'DEVELOPER']),
+      ],
+    },
     TeamController.listMembers
+  );
+
+  fastify.post(
+    '/api/v1/team/accept-invitation',
+    {
+      preHandler: [validateBody(TeamValidator.validateAcceptInvitation)],
+    },
+    TeamController.acceptInvitation as any
   );
 
   fastify.post(

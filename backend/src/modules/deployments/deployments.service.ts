@@ -21,8 +21,8 @@ export class DeploymentsService {
     return DeploymentsRepository.list(orgId, filters);
   }
 
-  public static async getDeploymentById(id: string): Promise<DeploymentRecord> {
-    const deployment = await DeploymentsRepository.findById(id);
+  public static async getDeploymentById(id: string, orgId?: string): Promise<DeploymentRecord> {
+    const deployment = await DeploymentsRepository.findById(id, orgId);
     if (!deployment) {
       throw AppError.notFound(`Deployment ${id}`);
     }
@@ -33,6 +33,78 @@ export class DeploymentsService {
     body: CreateDeploymentBody,
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<DeploymentRecord> {
+    const linkedChange = body.changeId
+      ? await db.getChangeById(body.changeId, user.organizationId)
+      : null;
+
+    if (linkedChange) {
+      if (
+        linkedChange.status === 'POLICY_BLOCKED' ||
+        linkedChange.status === 'REJECTED' ||
+        linkedChange.policyEvaluation?.decision === 'BLOCK'
+      ) {
+        await AuditWriter.record({
+          organizationId: user.organizationId,
+          actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
+          action: 'DEPLOYMENT_BLOCKED',
+          actionTitle: `Blocked Deployment for ${body.serviceName} (${body.version})`,
+          resource: { type: 'CHANGE', id: linkedChange.id, name: `PR #${linkedChange.number}` },
+          result: 'FAILED',
+          source: 'POLICY_ENGINE',
+          details:
+            linkedChange.policyEvaluation?.reason ||
+            `Change ${linkedChange.id} is in ${linkedChange.status} state and blocked from deployment.`,
+        });
+        throw AppError.forbidden(
+          `Deployment blocked by policy: change ${linkedChange.id} has status ${linkedChange.status}.`
+        );
+      }
+
+      if (
+        linkedChange.status === 'AWAITING_REVIEW' ||
+        linkedChange.status === 'AWAITING_SECOND_APPROVAL'
+      ) {
+        await AuditWriter.record({
+          organizationId: user.organizationId,
+          actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
+          action: 'DEPLOYMENT_PAUSED',
+          actionTitle: `Paused Deployment Creation for ${body.serviceName} (${body.version})`,
+          resource: { type: 'CHANGE', id: linkedChange.id, name: `PR #${linkedChange.number}` },
+          result: 'WARNING',
+          source: 'POLICY_ENGINE',
+          details: `Change ${linkedChange.id} requires approval (${linkedChange.status}) before deployment can proceed.`,
+        });
+        throw AppError.conflict(
+          `Deployment paused: change ${linkedChange.id} requires policy approval (${linkedChange.status}).`
+        );
+      }
+    }
+
+    const orgIntegrations = await db.listIntegrations(user.organizationId);
+    const liveClusterConfigured = argoClient.isLiveConfigured(orgIntegrations);
+
+    if (body.environment === 'PRODUCTION' && !body.dryRun && !liveClusterConfigured) {
+      await AuditWriter.record({
+        organizationId: user.organizationId,
+        actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
+        action: 'DEPLOYMENT_BLOCKED',
+        actionTitle: `Blocked Production Rollout: ${body.serviceName} (${body.version})`,
+        resource: { type: 'SERVICE', id: body.serviceId, name: body.serviceName },
+        result: 'FAILED',
+        source: 'ARGO_CONTROLLER',
+        details:
+          'Production deployment prevented: live Kubernetes/Argo Rollouts integration is not configured (use dryRun: true for safe verification).',
+      });
+      throw new AppError(
+        503,
+        'DEPLOYMENT_INTEGRATION_UNAVAILABLE',
+        'Live Kubernetes/Argo Rollouts integration is not configured for production execution. Pass dryRun: true for safe verification or configure a cluster/Argo integration.'
+      );
+    }
+
+    const stages = linkedChange?.policyRecommendation?.stages || [5, 25, 50, 100];
+    const initialTraffic = stages[0] ?? 5;
+
     const created = await DeploymentsRepository.create({
       organizationId: user.organizationId,
       serviceId: body.serviceId,
@@ -42,11 +114,13 @@ export class DeploymentsService {
       previousVersion: body.previousVersion,
       environment: body.environment,
       status: 'MONITORING',
-      risk: { score: 45, level: 'MEDIUM' },
-      strategy: 'CANARY',
-      currentTrafficPercentage: 5,
-      targetTrafficPercentage: 5,
-      stages: [5, 25, 50, 100],
+      risk: linkedChange
+        ? { score: linkedChange.risk.score, level: linkedChange.risk.level }
+        : { score: 0, level: 'LOW' },
+      strategy: linkedChange?.policyRecommendation?.strategy || 'CANARY',
+      currentTrafficPercentage: initialTraffic,
+      targetTrafficPercentage: initialTraffic,
+      stages,
       currentStageIndex: 0,
       health: 'HEALTHY',
       changeId: body.changeId,
@@ -55,51 +129,47 @@ export class DeploymentsService {
       repository: body.repository,
       commitHash: body.commitHash,
       currentTelemetry: {
-        errorRate: 0.04,
-        p95Latency: 175,
-        requestsPerMinute: 11500,
-        cpuUtilization: 38,
-        memoryUtilization: 52,
+        errorRate: 0,
+        p95Latency: 0,
+        requestsPerMinute: 0,
+        cpuUtilization: 0,
+        memoryUtilization: 0,
       },
-      signals: [
-        {
-          id: 'sig-1',
-          name: 'HTTP Error Rate',
-          description: 'Aggregate 5xx response percentage over rolling window',
-          metricKey: 'http_error_rate_pct',
-          operator: '<',
-          threshold: 1.0,
-          currentValue: 0.04,
-          unit: '%',
-          status: 'PASSED',
-          evaluatedAt: new Date().toISOString(),
-        },
-        {
-          id: 'sig-2',
-          name: 'P95 Transaction Latency',
-          description: 'End-to-end service response duration at 95th percentile',
-          metricKey: 'p95_latency_ms',
-          operator: '<',
-          threshold: 500,
-          currentValue: 175,
-          unit: 'ms',
-          status: 'PASSED',
-          evaluatedAt: new Date().toISOString(),
-        },
-      ],
+      signals: (linkedChange?.policyRecommendation?.requiredSignals || []).map((sig, idx) => ({
+        id: `sig-${idx + 1}`,
+        name: sig.name,
+        description: `Configured threshold (${sig.operator} ${sig.threshold})`,
+        metricKey: sig.metric,
+        operator: sig.operator,
+        threshold: Number.parseFloat(String(sig.threshold)) || 1,
+        currentValue: 0,
+        unit: sig.metric.includes('latency') ? 'ms' : sig.metric.includes('pct') ? '%' : '',
+        status: 'WARNING' as const,
+        evaluatedAt: new Date().toISOString(),
+      })),
     });
 
-    await argoClient.setTrafficPercentage(body.serviceName, 5);
+    await argoClient.setTrafficPercentage(body.serviceName, initialTraffic, {
+      executionMode: body.dryRun ? 'DRY_RUN' : liveClusterConfigured ? 'LIVE_ARGO' : 'SIMULATED',
+    });
 
     await AuditWriter.record({
       organizationId: user.organizationId,
-      actor: { name: user.name, type: 'USER', email: user.email },
+      actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
       action: 'DEPLOYMENT_STARTED',
-      actionTitle: 'Canary Rollout Started',
+      actionTitle: body.dryRun
+        ? `Dry-Run Canary Rollout Started (${initialTraffic}%)`
+        : `Canary Rollout Started (${initialTraffic}%)`,
       resource: { type: 'DEPLOYMENT', id: created.id, name: `${body.serviceName} (${body.version})` },
       result: 'SUCCESS',
       source: 'WEB_CONSOLE',
-      details: `Initiated 5% canary rollout for ${body.serviceName} version ${body.version}`,
+      details: `Initiated ${body.dryRun ? 'DRY_RUN ' : ''}${initialTraffic}% canary rollout for ${body.serviceName} version ${body.version} in ${body.environment}.`,
+      metadata: {
+        environment: body.environment,
+        dryRun: Boolean(body.dryRun),
+        liveClusterConfigured,
+        changeId: body.changeId,
+      },
     });
 
     return created;
@@ -109,13 +179,42 @@ export class DeploymentsService {
     id: string,
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<DeploymentRecord> {
-    const deployment = await this.getDeploymentById(id);
+    const deployment = await this.getDeploymentById(id, user.organizationId);
 
-    // Run verification pre-check
-    const evalResult = await VerificationEngine.evaluateDeployment(id);
-    if (evalResult.overallHealth === 'CRITICAL' || evalResult.actionRequired !== 'NONE') {
+    // Run telemetry & verification pre-check
+    const evalResult = await VerificationEngine.evaluateDeployment(id, 60000, user.organizationId);
+    if (
+      evalResult.telemetryStatus === 'UNAVAILABLE_UNCONFIGURED' ||
+      evalResult.telemetryStatus === 'UNAVAILABLE_ERROR'
+    ) {
+      await AuditWriter.record({
+        organizationId: deployment.organizationId,
+        actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
+        action: 'DEPLOYMENT_PAUSED',
+        actionTitle: `Promotion Blocked: Telemetry Unavailable (${deployment.serviceName})`,
+        resource: {
+          type: 'DEPLOYMENT',
+          id: deployment.id,
+          name: `${deployment.serviceName} (${deployment.version})`,
+        },
+        result: 'FAILED',
+        source: 'POLICY_ENGINE',
+        details: evalResult.breachReason || 'Telemetry verification provider is not configured.',
+      });
       throw AppError.conflict(
-        `Cannot promote deployment: ${evalResult.breachReason || 'Health verification failed'}`
+        `Cannot promote deployment: telemetry verification unavailable (${evalResult.breachReason || 'Prometheus provider not configured'}).`
+      );
+    }
+
+    const hasFailedSignal = evalResult.signals.some((s) => s.status === 'FAILED');
+    if (
+      evalResult.overallHealth === 'CRITICAL' ||
+      evalResult.overallHealth === 'DEGRADED' ||
+      hasFailedSignal ||
+      evalResult.actionRequired !== 'NONE'
+    ) {
+      throw AppError.conflict(
+        `Cannot promote deployment: ${evalResult.breachReason || 'Canary verification signal failed (' + evalResult.overallHealth + ')'}`
       );
     }
 
@@ -125,13 +224,18 @@ export class DeploymentsService {
     if (nextStageIndex >= stages.length) {
       // 100% Full Promotion
       await argoClient.setTrafficPercentage(deployment.serviceName, 100);
-      const promoted = await DeploymentsRepository.updateState(id, 'PROMOTED', {
-        currentTrafficPercentage: 100,
-        targetTrafficPercentage: 100,
-        currentStageIndex: stages.length - 1,
-        health: 'HEALTHY',
-        completedAt: new Date().toISOString(),
-      });
+      const promoted = await DeploymentsRepository.updateState(
+        id,
+        'PROMOTED',
+        {
+          currentTrafficPercentage: 100,
+          targetTrafficPercentage: 100,
+          currentStageIndex: stages.length - 1,
+          health: 'HEALTHY',
+          completedAt: new Date().toISOString(),
+        },
+        user.organizationId
+      );
 
       await AuditWriter.record({
         organizationId: deployment.organizationId,
@@ -150,12 +254,17 @@ export class DeploymentsService {
     const nextTrafficPct = stages[nextStageIndex];
     await argoClient.setTrafficPercentage(deployment.serviceName, nextTrafficPct);
 
-    const updated = await DeploymentsRepository.updateState(id, 'MONITORING', {
-      currentTrafficPercentage: nextTrafficPct,
-      targetTrafficPercentage: nextTrafficPct,
-      currentStageIndex: nextStageIndex,
-      health: 'HEALTHY',
-    });
+    const updated = await DeploymentsRepository.updateState(
+      id,
+      'MONITORING',
+      {
+        currentTrafficPercentage: nextTrafficPct,
+        targetTrafficPercentage: nextTrafficPct,
+        currentStageIndex: nextStageIndex,
+        health: 'HEALTHY',
+      },
+      user.organizationId
+    );
 
     await AuditWriter.record({
       organizationId: deployment.organizationId,
@@ -176,15 +285,20 @@ export class DeploymentsService {
     body: PauseDeploymentBody,
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<DeploymentRecord> {
-    const deployment = await this.getDeploymentById(id);
+    const deployment = await this.getDeploymentById(id, user.organizationId);
     const reason = body.reason || 'Paused by operator via console';
 
     await argoClient.pauseRollout(deployment.serviceName, reason);
 
-    const updated = await DeploymentsRepository.updateState(id, 'PAUSED', {
-      pausedReason: reason,
-      health: 'WARNING',
-    });
+    const updated = await DeploymentsRepository.updateState(
+      id,
+      'PAUSED',
+      {
+        pausedReason: reason,
+        health: 'WARNING',
+      },
+      user.organizationId
+    );
 
     await AuditWriter.record({
       organizationId: deployment.organizationId,
@@ -205,11 +319,28 @@ export class DeploymentsService {
     body: RollbackDeploymentBody,
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<DeploymentRecord> {
-    const deployment = await this.getDeploymentById(id);
+    const deployment = await this.getDeploymentById(id, user.organizationId);
     const targetVersion = body.targetVersion || deployment.previousVersion;
     const reason = body.reason || 'Manual rollback initiated via console';
 
-    await argoClient.rollbackRollout(deployment.serviceName, targetVersion);
+    const rollbackOutcome = await argoClient.rollbackRollout(deployment.serviceName, targetVersion);
+    if (!rollbackOutcome.succeeded) {
+      await AuditWriter.record({
+        organizationId: deployment.organizationId,
+        actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
+        action: 'ROLLBACK_EXECUTED',
+        actionTitle: `Rollback Failed for ${deployment.serviceName}`,
+        resource: {
+          type: 'DEPLOYMENT',
+          id: deployment.id,
+          name: `${deployment.serviceName} (${deployment.version})`,
+        },
+        result: 'FAILED',
+        source: 'ARGO_CONTROLLER',
+        details: `Failed to roll back ${deployment.serviceName} to ${targetVersion}.`,
+      });
+      throw new AppError(502, 'ROLLBACK_FAILED', 'Rollback execution failed on delivery controller');
+    }
 
     const updated = await DeploymentsRepository.updateState(
       id,
@@ -221,7 +352,8 @@ export class DeploymentsService {
         targetTrafficPercentage: 0,
         health: 'HEALTHY',
         completedAt: new Date().toISOString(),
-      }
+      },
+      user.organizationId
     );
 
     // Create Incident record
@@ -239,8 +371,8 @@ export class DeploymentsService {
       rca_recommendation: 'Check recent commits for regressions before re-attempting rollout.',
       peak_error_rate: `${deployment.currentTelemetry.errorRate}%`,
       peak_p95_latency: `${deployment.currentTelemetry.p95Latency}ms`,
-      impacted_requests: 120,
-      impacted_users: 64,
+      impacted_requests: 0,
+      impacted_users: 0,
     });
 
     await AuditWriter.record({
@@ -257,21 +389,27 @@ export class DeploymentsService {
     return updated;
   }
 
-  public static async abortDeployment(id: string): Promise<DeploymentRecord> {
-    const deployment = await this.getDeploymentById(id);
+  public static async abortDeployment(id: string, orgId?: string): Promise<DeploymentRecord> {
+    const deployment = await this.getDeploymentById(id, orgId);
 
     await argoClient.abortRollout(deployment.serviceName);
 
-    return DeploymentsRepository.updateState(id, 'ABORTED', {
-      currentTrafficPercentage: 0,
-      targetTrafficPercentage: 0,
-      health: 'CRITICAL',
-      completedAt: new Date().toISOString(),
-    });
+    return DeploymentsRepository.updateState(
+      id,
+      'ABORTED',
+      {
+        currentTrafficPercentage: 0,
+        targetTrafficPercentage: 0,
+        health: 'CRITICAL',
+        completedAt: new Date().toISOString(),
+      },
+      orgId
+    );
   }
 
-  public static async getVerification(id: string) {
-    return VerificationEngine.evaluateDeployment(id);
+  public static async getVerification(id: string, orgId?: string) {
+    await this.getDeploymentById(id, orgId);
+    return VerificationEngine.evaluateDeployment(id, 60000, orgId);
   }
 
   public static async simulateFailure(
@@ -279,7 +417,7 @@ export class DeploymentsService {
     body: SimulateFailureBody,
     user: { id: string; name: string; email: string; organizationId: string }
   ) {
-    const deployment = await this.getDeploymentById(id);
+    const deployment = await this.getDeploymentById(id, user.organizationId);
     const errorRate = body.errorRate ?? 3.8;
     const p95Latency = body.p95Latency ?? 420;
 
@@ -291,7 +429,7 @@ export class DeploymentsService {
       await VerificationEngine.executeAutonomousAction(id, evaluation.actionRequired, evaluation.breachReason!);
     }
 
-    const updated = await DeploymentsRepository.findById(id);
+    const updated = await DeploymentsRepository.findById(id, user.organizationId);
 
     await AuditWriter.record({
       organizationId: deployment.organizationId,
@@ -310,12 +448,14 @@ export class DeploymentsService {
     };
   }
 
-  public static async simulateRecovery(id: string) {
+  public static async simulateRecovery(id: string, orgId?: string) {
+    await this.getDeploymentById(id, orgId);
     prometheusClient.simulateRecovery(id);
     return VerificationEngine.evaluateDeployment(id);
   }
 
-  public static async simulateStale(id: string) {
+  public static async simulateStale(id: string, orgId?: string) {
+    await this.getDeploymentById(id, orgId);
     prometheusClient.simulateStaleData(id);
     return VerificationEngine.evaluateDeployment(id);
   }

@@ -184,6 +184,7 @@ export interface Policy {
 
 export interface PolicyVersion {
   id: string;
+  organizationId?: string;
   policyId: string;
   version: number;
   snapshot: Policy;
@@ -191,27 +192,102 @@ export interface PolicyVersion {
   createdBy: string;
 }
 
+export type PolicyDecision = 'PROMOTE' | 'PAUSE' | 'BLOCK';
+
+export interface PolicyEvaluationRecord {
+  id: string;
+  organizationId: string;
+  policyId: string;
+  policyName: string;
+  policyVersion: number;
+  enforcementMode: 'ENFORCING' | 'DRY_RUN';
+  changeId?: string;
+  repository?: string;
+  prNumber?: number;
+  deploymentId?: string;
+  decision: PolicyDecision;
+  reason: string;
+  triggeredRules: Array<{
+    ruleId: string;
+    conditionName: string;
+    field: string;
+    actualValue: any;
+    operator: string;
+    thresholdValue: any;
+    action: PolicyAction;
+    actionDescription: string;
+  }>;
+  riskScore: number;
+  requiredApprovals: number;
+  requiredActions: PolicyAction[];
+  evaluatedAt: string;
+}
+
+// --- GitHub App & Webhook Domain Models ---
+export interface GitHubRepositoryMapping {
+  id: string;
+  organizationId: string;
+  fullName: string;
+  owner: string;
+  name: string;
+  installationId?: string;
+  defaultBranch: string;
+  environment: 'PRODUCTION' | 'STAGING' | 'DEVELOPMENT';
+  serviceId?: string;
+  serviceName?: string;
+  webhookActive: boolean;
+  lastSyncAt?: string;
+  lastDeliveryId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebhookDeliveryRecord {
+  id: string;
+  deliveryId: string;
+  event: string;
+  action: string;
+  repository: string;
+  organizationId?: string;
+  prNumber?: number;
+  status: 'RECEIVED' | 'PROCESSING' | 'PROCESSED' | 'IGNORED' | 'REJECTED' | 'FAILED';
+  changeId?: string;
+  error?: string;
+  receivedAt: string;
+  processedAt?: string;
+}
+
 // --- Audit Events Domain Models ---
 export type AuditActionType =
   | 'DEPLOYMENT_STARTED'
   | 'DEPLOYMENT_PROMOTED'
   | 'DEPLOYMENT_PAUSED'
+  | 'DEPLOYMENT_BLOCKED'
   | 'ROLLBACK_EXECUTED'
   | 'POLICY_CREATED'
   | 'POLICY_UPDATED'
   | 'POLICY_ENFORCED'
+  | 'POLICY_EVALUATED'
   | 'CHANGE_BLOCKED'
   | 'APPROVAL_GRANTED'
   | 'APPROVAL_REQUESTED'
   | 'INTEGRATION_CONFIGURED'
+  | 'WEBHOOK_RECEIVED'
+  | 'WEBHOOK_REJECTED'
+  | 'PR_FETCHED'
+  | 'PR_ANALYZED'
+  | 'PR_ANALYSIS_FAILED'
+  | 'GITHUB_API_ERROR'
   | 'SIMULATION_TRIGGERED';
 
 export interface AuditEvent {
   id: string;
   organizationId?: string;
+  correlationId?: string;
   timestamp: string;
   timeFormatted: string;
   actor: {
+    id?: string;
     name: string;
     type: 'USER' | 'SYSTEM' | 'POLICY_ENGINE' | 'AI_AGENT';
     email?: string;
@@ -219,7 +295,7 @@ export interface AuditEvent {
   action: AuditActionType;
   actionTitle: string;
   resource: {
-    type: 'SERVICE' | 'DEPLOYMENT' | 'CHANGE' | 'POLICY' | 'INTEGRATION' | 'USER' | 'SETTING';
+    type: 'SERVICE' | 'DEPLOYMENT' | 'CHANGE' | 'POLICY' | 'INTEGRATION' | 'USER' | 'SETTING' | 'WEBHOOK';
     id: string;
     name: string;
   };
@@ -484,6 +560,7 @@ export interface OrgSettings {
 
 export interface IntegrationRecord {
   id: string;
+  organizationId?: string;
   name: string;
   category: string;
   description: string;

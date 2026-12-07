@@ -11,11 +11,11 @@ export const NotificationSettings: React.FC = () => {
   const { hasRole } = useAuth();
   const canEdit = !isLiveMode() || hasRole(['ADMIN', 'PLATFORM_ENGINEER']);
 
-  const [slackAlertChannel, setSlackAlertChannel] = useState('#changeguard-war-room');
+  const [slackAlertChannel, setSlackAlertChannel] = useState('');
   const [slackWebhookUrl, setSlackWebhookUrl] = useState('');
-  const [emailAlertsEnabled, setEmailAlertsEnabled] = useState(true);
-  const [notifyOnSev1, setNotifyOnSev1] = useState(true);
-  const [notifyOnSev2, setNotifyOnSev2] = useState(true);
+  const [emailAlertsEnabled, setEmailAlertsEnabled] = useState(false);
+  const [notifyOnSev1, setNotifyOnSev1] = useState(false);
+  const [notifyOnSev2, setNotifyOnSev2] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);

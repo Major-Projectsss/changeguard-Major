@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { UserPlus, AlertCircle, RefreshCw, Trash2, X } from 'lucide-react';
+import { UserPlus, AlertCircle, CheckCircle2, RefreshCw, Trash2, X } from 'lucide-react';
 import { useTeam } from '../../hooks/useTeam';
 import { useAuth } from '../../context/AuthContext';
 import { UserRole } from '../../types/auth';
+import { ApiError } from '../../services/apiClient';
 import { Button } from '../../components/common/Button';
 import { Skeleton } from '../../components/common/Skeleton';
 import { isLiveMode } from '../../utils/dataSource';
@@ -27,23 +28,38 @@ export const TeamSettings: React.FC = () => {
   const [inviteRole, setInviteRole] = useState<UserRole>('DEVELOPER');
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const formatErrorMessage = (err: unknown, fallback: string): string => {
+    if (err instanceof ApiError && Array.isArray(err.details) && err.details.length > 0) {
+      return `${err.message}: ${err.details.join(', ')}`;
+    }
+    return err instanceof Error ? err.message : fallback;
+  };
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     setActionError(null);
+    setSuccessMessage(null);
+    const trimmedEmail = inviteEmail.trim();
     try {
       setSubmitting(true);
       await inviteMember({
         name: inviteName.trim(),
-        email: inviteEmail.trim(),
+        email: trimmedEmail,
         role: inviteRole,
       });
+      setSuccessMessage(
+        isLive
+          ? `Invitation sent to ${trimmedEmail}. They have 48 hours to accept and set their password.`
+          : `Added ${trimmedEmail} in demo mode.`
+      );
       setInviteName('');
       setInviteEmail('');
       setInviteRole('DEVELOPER');
       setShowInvite(false);
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : 'Failed to invite team member');
+      setActionError(formatErrorMessage(err, 'Failed to invite team member'));
     } finally {
       setSubmitting(false);
     }
@@ -51,19 +67,21 @@ export const TeamSettings: React.FC = () => {
 
   const handleRoleChange = async (userId: string, role: UserRole) => {
     setActionError(null);
+    setSuccessMessage(null);
     try {
       await updateMemberRole(userId, role);
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : 'Failed to update member role');
+      setActionError(formatErrorMessage(err, 'Failed to update member role'));
     }
   };
 
   const handleRemove = async (userId: string) => {
     setActionError(null);
+    setSuccessMessage(null);
     try {
       await removeMember(userId);
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : 'Failed to remove member');
+      setActionError(formatErrorMessage(err, 'Failed to remove member'));
     }
   };
 
@@ -117,6 +135,18 @@ export const TeamSettings: React.FC = () => {
           <Button variant="secondary" size="xs" onClick={() => refetch()}>
             Retry
           </Button>
+        </div>
+      )}
+
+      {successMessage && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between text-emerald-800">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+            <span>{successMessage}</span>
+          </div>
+          <button onClick={() => setSuccessMessage(null)} className="font-medium hover:underline">
+            Dismiss
+          </button>
         </div>
       )}
 

@@ -17,7 +17,9 @@ import { Breadcrumbs } from './Breadcrumbs';
 import { NotificationCenter } from './NotificationCenter';
 import { useSimulation } from '../../context/SimulationContext';
 import { useAuth } from '../../context/AuthContext';
-import { isLiveMode, setDataSourceMode, getDataSourceMode } from '../../utils/dataSource';
+import { useBackendReadiness } from '../../hooks/useBackendReadiness';
+import { useSettings } from '../../hooks/useSettings';
+import { isLiveMode, setDataSourceMode } from '../../utils/dataSource';
 import { Button } from '../common/Button';
 import { cn } from '../../utils/cn';
 import { Link, useNavigate } from 'react-router-dom';
@@ -39,11 +41,26 @@ export const Topbar: React.FC<TopbarProps> = ({
   } = useSimulation();
 
   const { user, logout } = useAuth();
+  const { ready, error: readyError, loading: readyLoading } = useBackendReadiness();
+  const { settings } = useSettings();
   const navigate = useNavigate();
 
   const [isLive, setIsLive] = useState(isLiveMode());
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncMode = () => setIsLive(isLiveMode());
+    window.addEventListener('cg:data-source-change', syncMode);
+    return () => window.removeEventListener('cg:data-source-change', syncMode);
+  }, []);
+
+  const displayedEnvironment = isLive
+    ? settings?.general?.defaultEnvironment || null
+    : currentEnvironment;
+
+  const isBackendHealthy = !readyError && ready?.database === 'mongodb_connected';
+  const isBackendMemoryFallback = !readyError && ready?.database === 'memory_fallback_active';
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -114,22 +131,50 @@ export const Topbar: React.FC<TopbarProps> = ({
           className={cn(
             'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-medium border transition-colors cursor-pointer',
             isLive
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+              ? readyError
+                ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
+                : isBackendMemoryFallback
+                  ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
               : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
           )}
-          title={`Currently running in ${isLive ? 'Live Backend API' : 'In-Memory Simulation'} Mode. Click to switch.`}
+          title={
+            isLive
+              ? readyError
+                ? `Live API Mode (Backend unavailable: ${readyError.message}). Click to switch.`
+                : isBackendHealthy
+                  ? 'Live API Mode (Backend & MongoDB connected). Click to switch.'
+                  : isBackendMemoryFallback
+                    ? 'Live API Mode (Backend running in memory fallback). Click to switch.'
+                    : 'Live API Mode. Click to switch.'
+              : 'In-Memory Demo Simulation Mode. Click to switch.'
+          }
         >
           <span
             className={cn(
               'w-2 h-2 rounded-full',
-              isLive ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+              isLive
+                ? readyError
+                  ? 'bg-rose-500'
+                  : isBackendMemoryFallback
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500 animate-pulse'
+                : 'bg-amber-500'
             )}
           />
-          <span className="hidden sm:inline">{isLive ? 'Live API' : 'Demo Mode'}</span>
+          <span className="hidden sm:inline">
+            {isLive
+              ? readyError
+                ? 'Live API (Offline)'
+                : isBackendMemoryFallback
+                  ? 'Live API (Mem)'
+                  : 'Live API'
+              : 'Demo Mode'}
+          </span>
         </button>
 
-        {/* Demo Scenario Controller Button in Topbar (visible when in Demo Mode or when simulating) */}
-        {(!isLive || isSimulatingFailure) && (
+        {/* Demo Scenario Controller Button in Topbar (strictly Demo Mode only) */}
+        {!isLive && (
           <div className="flex items-center gap-1.5">
             {!isSimulatingFailure ? (
               <Button
@@ -156,19 +201,21 @@ export const Topbar: React.FC<TopbarProps> = ({
         )}
 
         {/* Environment Indicator */}
-        <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-full text-[11px] font-mono text-slate-600">
-          <span
-            className={cn(
-              'w-1.5 h-1.5 rounded-full',
-              currentEnvironment === 'PRODUCTION'
-                ? 'bg-emerald-500'
-                : currentEnvironment === 'STAGING'
-                  ? 'bg-amber-500'
-                  : 'bg-blue-500'
-            )}
-          />
-          <span>{currentEnvironment}</span>
-        </div>
+        {displayedEnvironment && (
+          <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-full text-[11px] font-mono text-slate-600">
+            <span
+              className={cn(
+                'w-1.5 h-1.5 rounded-full',
+                displayedEnvironment.toUpperCase() === 'PRODUCTION'
+                  ? 'bg-emerald-500'
+                  : displayedEnvironment.toUpperCase() === 'STAGING'
+                    ? 'bg-amber-500'
+                    : 'bg-blue-500'
+              )}
+            />
+            <span>{displayedEnvironment}</span>
+          </div>
+        )}
 
         <div className="h-4 w-px bg-slate-200 hidden sm:block" />
 
@@ -239,7 +286,15 @@ export const Topbar: React.FC<TopbarProps> = ({
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-400 font-mono">
-                  {isLive ? 'Connected to Fastify :3000' : 'Offline simulation context'}
+                  {!isLive
+                    ? 'Offline simulation context'
+                    : readyLoading
+                      ? 'Checking backend readiness...'
+                      : readyError
+                        ? 'Backend API unavailable'
+                        : isBackendHealthy
+                          ? 'Backend API & MongoDB connected'
+                          : 'Backend API (memory fallback)'}
                 </p>
               </div>
 

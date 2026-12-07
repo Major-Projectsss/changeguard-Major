@@ -40,7 +40,12 @@ export const EnvironmentSettings: React.FC = () => {
       )}
 
       <div className="space-y-4">
-        {envs.map(env => (
+        {envs.length === 0 && !error ? (
+          <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+            No Kubernetes environments configured for this organization.
+          </div>
+        ) : (
+          envs.map(env => (
           <div
             key={`${env.type}-${env.name}`}
             className="p-4 bg-slate-50/70 border border-slate-200 rounded-lg space-y-3"
@@ -68,7 +73,8 @@ export const EnvironmentSettings: React.FC = () => {
               </div>
             </div>
           </div>
-        ))}
+          ))
+        )}
       </div>
     </div>
   );

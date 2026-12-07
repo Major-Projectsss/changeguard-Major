@@ -7,10 +7,20 @@ import type {
   Incident,
   Service,
   Policy,
+  PolicyVersion,
+  PolicyEvaluationRecord,
   OrgSettings,
   IntegrationRecord,
+  GitHubRepositoryMapping,
+  WebhookDeliveryRecord,
 } from '../types/shared.js';
-import type { DbUser, DbApiKey, DbChange, DbOrganization } from './index.js';
+import type {
+  DbUser,
+  DbApiKey,
+  DbChange,
+  DbOrganization,
+  DbInvitation,
+} from './index.js';
 
 let client: MongoClient | null = null;
 let db: Db | null = null;
@@ -89,8 +99,9 @@ export async function connectMongo(): Promise<Db | null> {
 
 async function initializeIndexes(database: Db): Promise<void> {
   try {
-    // 1. Audit Logs (fast forensic timeline & filtering)
+    // 1. Audit Logs (fast forensic timeline, org scoping & filtering)
     await database.collection('audit_logs').createIndexes([
+      { key: { organizationId: 1, timestamp: -1 }, name: 'idx_audit_org_timestamp' },
       { key: { timestamp: -1 }, name: 'idx_audit_timestamp' },
       { key: { 'resource.id': 1 }, name: 'idx_audit_resource_id' },
       { key: { action: 1 }, name: 'idx_audit_action' },
@@ -149,10 +160,45 @@ async function initializeIndexes(database: Db): Promise<void> {
       { key: { id: 1 }, unique: true, name: 'idx_users_id' },
     ]);
 
+    // 10. Team Invitations
+    await database.collection('team_invitations').createIndexes([
+      { key: { id: 1 }, unique: true, name: 'idx_team_invitation_id' },
+      { key: { token_hash: 1 }, unique: true, name: 'idx_team_invitation_token_hash' },
+      {
+        key: { organization_id: 1, email: 1, status: 1 },
+        name: 'idx_team_invitation_org_email_status',
+      },
+      { key: { expires_at: 1 }, name: 'idx_team_invitation_expiry' },
+    ]);
+
     // 10. API Keys
     await database.collection('api_keys').createIndexes([
       { key: { key_prefix: 1, key_hash: 1 }, name: 'idx_api_keys_lookup' },
       { key: { id: 1 }, unique: true, name: 'idx_api_keys_id' },
+    ]);
+
+    // 11. Persistent Webhook Deliveries (idempotency & auditability)
+    await database.collection('webhook_deliveries').createIndexes([
+      { key: { deliveryId: 1 }, unique: true, name: 'idx_webhook_delivery_id' },
+      { key: { organizationId: 1, receivedAt: -1 }, name: 'idx_webhook_org_received' },
+    ]);
+
+    // 12. GitHub Repository Mappings
+    await database.collection('github_repositories').createIndexes([
+      { key: { organizationId: 1, fullName: 1 }, unique: true, name: 'idx_gh_repo_org_name' },
+      { key: { fullName: 1 }, name: 'idx_gh_repo_fullname' },
+    ]);
+
+    // 13. Policy Versions
+    await database.collection('policy_versions').createIndexes([
+      { key: { id: 1 }, unique: true, name: 'idx_policy_versions_id' },
+      { key: { organizationId: 1, policyId: 1, version: -1 }, name: 'idx_policy_versions_org_pol' },
+    ]);
+
+    // 14. Policy Evaluations
+    await database.collection('policy_evaluations').createIndexes([
+      { key: { id: 1 }, unique: true, name: 'idx_policy_eval_id' },
+      { key: { organizationId: 1, changeId: 1, evaluatedAt: -1 }, name: 'idx_policy_eval_org_change' },
     ]);
   } catch (err) {
     console.warn('[MongoDB] Index creation warning:', sanitizeMongoErrorMessage(err));
@@ -221,7 +267,26 @@ export function getSettingsCollection(): Collection<{ organization_id: string; s
 export function getUsersCollection(): Collection<DbUser> | null {
   return db ? db.collection<DbUser>('users') : null;
 }
+export function getInvitationsCollection(): Collection<DbInvitation> | null {
+  return db ? db.collection<DbInvitation>('team_invitations') : null;
+}
 
 export function getApiKeysCollection(): Collection<DbApiKey> | null {
   return db ? db.collection<DbApiKey>('api_keys') : null;
+}
+
+export function getWebhookDeliveriesCollection(): Collection<WebhookDeliveryRecord> | null {
+  return db ? db.collection<WebhookDeliveryRecord>('webhook_deliveries') : null;
+}
+
+export function getGitHubRepositoriesCollection(): Collection<GitHubRepositoryMapping> | null {
+  return db ? db.collection<GitHubRepositoryMapping>('github_repositories') : null;
+}
+
+export function getPolicyVersionsCollection(): Collection<PolicyVersion> | null {
+  return db ? db.collection<PolicyVersion>('policy_versions') : null;
+}
+
+export function getPolicyEvaluationsCollection(): Collection<PolicyEvaluationRecord> | null {
+  return db ? db.collection<PolicyEvaluationRecord>('policy_evaluations') : null;
 }

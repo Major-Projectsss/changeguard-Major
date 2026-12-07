@@ -7,7 +7,10 @@ import {
   isStrictMongoRequired,
   sanitizeMongoErrorMessage,
   getMongoDb,
+  getMongoClient,
   getAuditCollection,
+  getUsersCollection,
+  getInvitationsCollection,
   getIncidentsCollection,
   getDeploymentsCollection,
   getServicesCollection,
@@ -15,15 +18,22 @@ import {
   getChangesCollection,
   getIntegrationsCollection,
   getSettingsCollection,
-  getUsersCollection,
   getApiKeysCollection,
+  getWebhookDeliveriesCollection,
+  getGitHubRepositoriesCollection,
+  getPolicyVersionsCollection,
+  getPolicyEvaluationsCollection,
 } from './mongo.js';
 import { ServiceNode, DependencyEdge } from '../services/blastRadius.js';
 import { HistoricalRecord } from '../services/historicalSimilarity.js';
+import { AppError } from '../errors/AppError.js';
+import { ErrorCodes } from '../errors/error-codes.js';
 import {
   Policy,
   PolicyRule,
   PolicyVersion,
+  PolicyEvaluationRecord,
+  PolicyDecision,
   AuditEvent,
   Deployment,
   DeploymentStatus,
@@ -38,6 +48,8 @@ import {
   DoraMetrics,
   RiskCalibrationPoint,
   PermissionAction,
+  GitHubRepositoryMapping,
+  WebhookDeliveryRecord,
 } from '../types/shared.js';
 
 function cleanMongoDoc<T>(doc: any): T {
@@ -48,6 +60,10 @@ function cleanMongoDoc<T>(doc: any): T {
 
 function cleanMongoDocs<T>(docs: any[]): T[] {
   return docs.map((d) => cleanMongoDoc<T>(d));
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 export interface DbUser {
@@ -62,7 +78,20 @@ export interface DbUser {
   created_at: string;
   updated_at: string;
 }
-
+export interface DbInvitation {
+  id: string;
+  organization_id: string;
+  name: string;
+  email: string;
+  role: DbUser['role'];
+  token_hash: string;
+  status: 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED';
+  expires_at: string;
+  invited_by: string;
+  accepted_at?: string;
+  created_at: string;
+  updated_at: string;
+}
 export interface DbApiKey {
   id: string;
   organization_id: string;
@@ -201,6 +230,22 @@ export interface DbChange {
       }>;
     }>;
   }>;
+  policyEvaluation?: {
+    decision: PolicyDecision;
+    reason: string;
+    evaluatedAt: string;
+    requiredApprovals: number;
+    policyEvaluations: Array<{
+      policyId: string;
+      policyName: string;
+      policyVersion: number;
+      enforcementMode: 'ENFORCING' | 'DRY_RUN';
+      decision: PolicyDecision;
+      reason: string;
+      triggeredRulesCount: number;
+    }>;
+  };
+  externalUrl?: string;
 }
 
 export function createNeutralSettings(): OrgSettings {
@@ -249,6 +294,7 @@ class Database {
 
   public organizations: DbOrganization[] = [];
   public users: DbUser[] = [];
+  public invitations: DbInvitation[] = [];
   public apiKeys: DbApiKey[] = [];
   public changes: DbChange[] = [];
   public services: Map<string, ServiceNode> = new Map();
@@ -261,7 +307,11 @@ class Database {
   public incidents: Incident[] = [];
   public fullServices: Service[] = [];
   public settings!: OrgSettings;
+  private orgSettings: Map<string, OrgSettings> = new Map();
   public integrations: IntegrationRecord[] = [];
+  public webhookDeliveries: WebhookDeliveryRecord[] = [];
+  public githubRepositories: GitHubRepositoryMapping[] = [];
+  public policyEvaluations: PolicyEvaluationRecord[] = [];
 
   constructor() {
     this.initNeutralDefaults();
@@ -273,6 +323,7 @@ class Database {
   public initNeutralDefaults(): void {
     this.organizations = [];
     this.users = [];
+    this.invitations = [];
     this.apiKeys = [];
     this.changes = [];
     this.services = new Map();
@@ -285,7 +336,11 @@ class Database {
     this.incidents = [];
     this.fullServices = [];
     this.settings = createNeutralSettings();
+    this.orgSettings.clear();
     this.integrations = [];
+    this.webhookDeliveries = [];
+    this.githubRepositories = [];
+    this.policyEvaluations = [];
   }
 
   public async seedDemoData(persistToMongo = false): Promise<void> {
@@ -1093,11 +1148,13 @@ class Database {
         riskCalibrationAutoTune: true,
       },
     };
+    this.orgSettings.set(orgId, JSON.parse(JSON.stringify(this.settings)));
 
     // Seed Integrations (Demo-only)
     this.integrations = [
       {
         id: 'int-github',
+        organizationId: orgId,
         name: 'GitHub',
         category: 'VCS',
         description: 'Pull request ingestion, semantic commit analysis, and PR safety status checks.',
@@ -1109,6 +1166,7 @@ class Database {
       },
       {
         id: 'int-gh-actions',
+        organizationId: orgId,
         name: 'GitHub Actions',
         category: 'CI_CD',
         description: 'Automated CI build verification, step artifact scanning, and release gates.',
@@ -1120,6 +1178,7 @@ class Database {
       },
       {
         id: 'int-k8s',
+        organizationId: orgId,
         name: 'Kubernetes',
         category: 'CONTAINER_ORCHESTRATION',
         description: 'Production cluster topology discovery, pod health inspection, and replica scaling.',
@@ -1131,6 +1190,7 @@ class Database {
       },
       {
         id: 'int-argo',
+        organizationId: orgId,
         name: 'Argo Rollouts',
         category: 'PROGRESSIVE_DELIVERY',
         description: 'Native Canary and Blue/Green progressive traffic management & autonomous rollback.',
@@ -1142,6 +1202,7 @@ class Database {
       },
       {
         id: 'int-slack',
+        organizationId: orgId,
         name: 'Slack',
         category: 'NOTIFICATIONS',
         description: 'Automated alerts for threshold breaches, policy approvals, and autonomous rollbacks.',
@@ -1190,30 +1251,66 @@ class Database {
     }
     try {
       const changesCol = getChangesCollection();
-      if (changesCol) {
-        const count = await changesCol.countDocuments();
-        if (count === 0) {
-          console.log('[MongoDB] Populating demo dataset into collections...');
-          if (this.changes.length > 0) await changesCol.insertMany(this.changes as any);
-          const servCol = getServicesCollection();
-          if (servCol && this.fullServices.length > 0) await servCol.insertMany(this.fullServices as any);
-          const polCol = getPoliciesCollection();
-          if (polCol && this.policies.length > 0) await polCol.insertMany(this.policies as any);
-          const depCol = getDeploymentsCollection();
-          if (depCol && this.deployments.length > 0) await depCol.insertMany(this.deployments as any);
-          const incCol = getIncidentsCollection();
-          if (incCol && this.incidents.length > 0) await incCol.insertMany(this.incidents as any);
-          const auditCol = getAuditCollection();
-          if (auditCol && this.auditEvents.length > 0) await auditCol.insertMany(this.auditEvents as any);
-          const intCol = getIntegrationsCollection();
-          if (intCol && this.integrations.length > 0) await intCol.insertMany(this.integrations as any);
-          const setCol = getSettingsCollection();
-          if (setCol && this.settings) await setCol.insertOne({ organization_id: 'org-acme-primary-01', settings: this.settings } as any);
-          const userCol = getUsersCollection();
-          if (userCol && this.users.length > 0) await userCol.insertMany(this.users as any);
-          const keyCol = getApiKeysCollection();
-          if (keyCol && this.apiKeys.length > 0) await keyCol.insertMany(this.apiKeys as any);
-          console.log('[MongoDB] Demo collections populated successfully.');
+      const servCol = getServicesCollection();
+      const polCol = getPoliciesCollection();
+      const depCol = getDeploymentsCollection();
+      const incCol = getIncidentsCollection();
+      const auditCol = getAuditCollection();
+      const intCol = getIntegrationsCollection();
+      const setCol = getSettingsCollection();
+      const userCol = getUsersCollection();
+      const keyCol = getApiKeysCollection();
+
+      if (changesCol && ((await changesCol.countDocuments({ organization_id: 'org-acme-primary-01' })) === 0 || force)) {
+        for (const item of this.changes) {
+          await changesCol.replaceOne({ id: item.id } as any, item as any, { upsert: true });
+        }
+      }
+      if (servCol && ((await servCol.countDocuments({ organizationId: 'org-acme-primary-01' })) === 0 || force)) {
+        for (const item of this.fullServices) {
+          await servCol.replaceOne({ id: item.id } as any, item as any, { upsert: true });
+        }
+      }
+      if (polCol && ((await polCol.countDocuments({ organizationId: 'org-acme-primary-01' })) === 0 || force)) {
+        for (const item of this.policies) {
+          await polCol.replaceOne({ id: item.id } as any, item as any, { upsert: true });
+        }
+      }
+      if (depCol && ((await depCol.countDocuments({ organizationId: 'org-acme-primary-01' })) === 0 || force)) {
+        for (const item of this.deployments) {
+          await depCol.replaceOne({ id: item.id } as any, item as any, { upsert: true });
+        }
+      }
+      if (incCol && (await incCol.countDocuments({ organizationId: 'org-acme-primary-01' })) === 0) {
+        for (const item of this.incidents) {
+          await incCol.replaceOne({ id: item.id } as any, item as any, { upsert: true });
+        }
+      }
+      if (auditCol && (await auditCol.countDocuments({ organizationId: 'org-acme-primary-01' })) === 0) {
+        for (const item of this.auditEvents) {
+          await auditCol.replaceOne({ id: item.id } as any, item as any, { upsert: true });
+        }
+      }
+      if (intCol && (await intCol.countDocuments({ organizationId: 'org-acme-primary-01' })) === 0) {
+        for (const item of this.integrations) {
+          await intCol.replaceOne({ id: item.id } as any, item as any, { upsert: true });
+        }
+      }
+      if (setCol && this.settings && (await setCol.countDocuments({ organization_id: 'org-acme-primary-01' })) === 0) {
+        await setCol.replaceOne(
+          { organization_id: 'org-acme-primary-01' } as any,
+          { organization_id: 'org-acme-primary-01', settings: this.settings } as any,
+          { upsert: true }
+        );
+      }
+      if (userCol && ((await userCol.countDocuments({ organization_id: 'org-acme-primary-01' })) === 0 || force)) {
+        for (const u of this.users) {
+          await userCol.replaceOne({ id: u.id } as any, u as any, { upsert: true });
+        }
+      }
+      if (keyCol && (await keyCol.countDocuments({ organization_id: 'org-acme-primary-01' })) === 0) {
+        for (const k of this.apiKeys) {
+          await keyCol.replaceOne({ id: k.id } as any, k as any, { upsert: true });
         }
       }
     } catch (err) {
@@ -1222,15 +1319,27 @@ class Database {
   }
 
   // User queries
-  public async findUserByEmail(email: string): Promise<DbUser | null> {
+  public async findUserByEmail(email: string, includeInactive = false): Promise<DbUser | null> {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) return null;
     if (isMongoConnected()) {
       const col = getUsersCollection();
       if (col) {
-        const user = await col.findOne({ email: { $regex: `^${email}$`, $options: 'i' }, is_active: true });
+        const query: Record<string, any> = {
+          email: { $regex: `^${escapeRegex(normalized)}$`, $options: 'i' },
+        };
+        if (!includeInactive) {
+          query.is_active = true;
+        }
+        const user = await col.findOne(query);
         return user ? cleanMongoDoc<DbUser>(user) : null;
       }
     }
-    return this.users.find((u) => u.email.toLowerCase() === email.toLowerCase() && u.is_active) || null;
+    return (
+      this.users.find(
+        (u) => u.email.toLowerCase() === normalized && (includeInactive || u.is_active)
+      ) || null
+    );
   }
 
   public async findUserById(id: string): Promise<DbUser | null> {
@@ -1245,14 +1354,16 @@ class Database {
   }
 
   public async listUsersByOrg(organizationId: string): Promise<DbUser[]> {
+    if (!organizationId || !organizationId.trim()) return [];
+    const normalizedOrgId = organizationId.trim();
     if (isMongoConnected()) {
       const col = getUsersCollection();
       if (col) {
-        const users = await col.find({ organization_id: organizationId }).toArray();
+        const users = await col.find({ organization_id: normalizedOrgId }).toArray();
         return cleanMongoDocs<DbUser>(users);
       }
     }
-    return this.users.filter((u) => u.organization_id === organizationId);
+    return this.users.filter((u) => u.organization_id === normalizedOrgId);
   }
 
   public async createUser(data: Omit<DbUser, 'id' | 'created_at' | 'updated_at'>): Promise<DbUser> {
@@ -1274,14 +1385,445 @@ class Database {
     return newUser;
   }
 
-  public async updateUser(id: string, updates: Partial<DbUser>): Promise<DbUser | null> {
-    let existing: DbUser | null = this.users.find((u) => u.id === id) || null;
+  public async createInvitation(
+    data: Omit<DbInvitation, 'id' | 'created_at' | 'updated_at'>
+  ): Promise<DbInvitation> {
+    const now = new Date().toISOString();
+
+    const invitation: DbInvitation = {
+      ...data,
+      id: `inv-${crypto.randomUUID()}`,
+      created_at: now,
+      updated_at: now,
+    };
+
+    if (isMongoConnected()) {
+      const collection = getInvitationsCollection();
+
+      if (!collection) {
+        throw new Error('Invitation collection is unavailable');
+      }
+
+      // Do not silently fall back to memory if MongoDB is connected
+      // but the invitation insert fails.
+      await collection.insertOne(invitation as any);
+    }
+
+    this.invitations.push(invitation);
+    return invitation;
+  }
+
+  public async findInvitationByTokenHash(tokenHash: string): Promise<DbInvitation | null> {
+    if (!tokenHash) return null;
+    if (isMongoConnected()) {
+      const collection = getInvitationsCollection();
+      if (!collection) {
+        throw new Error('Invitation collection is unavailable');
+      }
+      const doc = await collection.findOne({ token_hash: tokenHash });
+      return doc ? cleanMongoDoc<DbInvitation>(doc) : null;
+    }
+    const found = this.invitations.find((inv) => inv.token_hash === tokenHash);
+    return found ? { ...found } : null;
+  }
+
+  public async findInvitationById(id: string): Promise<DbInvitation | null> {
+    if (!id) return null;
+    if (isMongoConnected()) {
+      const collection = getInvitationsCollection();
+      if (!collection) {
+        throw new Error('Invitation collection is unavailable');
+      }
+      const doc = await collection.findOne({ id });
+      return doc ? cleanMongoDoc<DbInvitation>(doc) : null;
+    }
+    const found = this.invitations.find((inv) => inv.id === id);
+    return found ? { ...found } : null;
+  }
+
+  public async listInvitationsByOrg(organizationId: string): Promise<DbInvitation[]> {
+    if (!organizationId || !organizationId.trim()) return [];
+    const normalizedOrgId = organizationId.trim();
+    if (isMongoConnected()) {
+      const collection = getInvitationsCollection();
+      if (!collection) {
+        throw new Error('Invitation collection is unavailable');
+      }
+      const docs = await collection
+        .find({ organization_id: normalizedOrgId })
+        .sort({ created_at: -1 })
+        .toArray();
+      return cleanMongoDocs<DbInvitation>(docs);
+    }
+    return this.invitations
+      .filter((inv) => inv.organization_id === normalizedOrgId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((inv) => ({ ...inv }));
+  }
+
+  public async updateInvitationStatus(
+    id: string,
+    status: DbInvitation['status']
+  ): Promise<DbInvitation | null> {
+    const now = new Date().toISOString();
+    const updates: Partial<DbInvitation> = {
+      status,
+      updated_at: now,
+      ...(status === 'ACCEPTED' ? { accepted_at: now } : {}),
+    };
+
+    if (isMongoConnected()) {
+      const collection = getInvitationsCollection();
+      if (!collection) {
+        throw new Error('Invitation collection is unavailable');
+      }
+      const updatedDoc = await collection.findOneAndUpdate(
+        { id },
+        { $set: updates },
+        { returnDocument: 'after' }
+      );
+      if (!updatedDoc) return null;
+      const cleaned = cleanMongoDoc<DbInvitation>(updatedDoc);
+      const memIdx = this.invitations.findIndex((inv) => inv.id === id);
+      if (memIdx >= 0) {
+        this.invitations[memIdx] = cleaned;
+      }
+      return cleaned;
+    }
+
+    const idx = this.invitations.findIndex((inv) => inv.id === id);
+    if (idx < 0) return null;
+    this.invitations[idx] = {
+      ...this.invitations[idx],
+      ...updates,
+    };
+    return { ...this.invitations[idx] };
+  }
+
+  public async revokePendingInvitations(organizationId: string, email: string): Promise<number> {
+    const normalizedOrgId = organizationId.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+    const now = new Date().toISOString();
+    let count = 0;
+
+    if (isMongoConnected()) {
+      const collection = getInvitationsCollection();
+      if (!collection) {
+        throw new Error('Invitation collection is unavailable');
+      }
+      const res = await collection.updateMany(
+        {
+          organization_id: normalizedOrgId,
+          email: { $regex: `^${escapeRegex(normalizedEmail)}$`, $options: 'i' },
+          status: 'PENDING',
+        },
+        {
+          $set: {
+            status: 'REVOKED',
+            updated_at: now,
+          },
+        }
+      );
+      count = res.modifiedCount || 0;
+    }
+
+    for (let i = 0; i < this.invitations.length; i++) {
+      const inv = this.invitations[i];
+      if (
+        inv.organization_id === normalizedOrgId &&
+        inv.email.toLowerCase() === normalizedEmail &&
+        inv.status === 'PENDING'
+      ) {
+        this.invitations[i] = {
+          ...inv,
+          status: 'REVOKED',
+          updated_at: now,
+        };
+        if (!isMongoConnected()) {
+          count++;
+        }
+      }
+    }
+
+    return count;
+  }
+
+  public async acceptInvitationAtomically(
+    tokenHash: string,
+    passwordHash: string
+  ): Promise<{ invitation: DbInvitation; user: DbUser }> {
+    const now = new Date().toISOString();
+
+    if (isMongoConnected()) {
+      const client = getMongoClient();
+      const invCol = getInvitationsCollection();
+      const userCol = getUsersCollection();
+      if (!client || !invCol || !userCol) {
+        throw new Error('MongoDB collections unavailable for invitation acceptance');
+      }
+
+      let supportsTransactions = false;
+      try {
+        const hello = await getMongoDb()?.admin().command({ hello: 1 });
+        supportsTransactions = Boolean(hello?.setName || hello?.msg === 'isdbgrid');
+      } catch {
+        supportsTransactions = false;
+      }
+
+      const executeAccept = async (session?: any): Promise<{ invitation: DbInvitation; user: DbUser }> => {
+        const claimedDoc = await invCol.findOneAndUpdate(
+          { token_hash: tokenHash, status: 'PENDING' },
+          { $set: { status: 'ACCEPTED', accepted_at: now, updated_at: now } },
+          { returnDocument: 'after', ...(session ? { session } : {}) }
+        );
+
+        if (!claimedDoc) {
+          const existingInv = await invCol.findOne(
+            { token_hash: tokenHash },
+            session ? { session } : undefined
+          );
+          if (!existingInv) {
+            throw new AppError(404, ErrorCodes.INVALID_INVITATION, 'Invalid invitation token');
+          }
+          if (existingInv.status === 'ACCEPTED') {
+            throw new AppError(
+              409,
+              ErrorCodes.INVITATION_ALREADY_ACCEPTED,
+              'This invitation has already been accepted'
+            );
+          }
+          if (existingInv.status === 'REVOKED') {
+            throw new AppError(410, ErrorCodes.INVITATION_REVOKED, 'This invitation has been revoked');
+          }
+          if (existingInv.status === 'EXPIRED') {
+            throw new AppError(410, ErrorCodes.INVITATION_EXPIRED, 'This invitation has expired');
+          }
+          throw new AppError(409, ErrorCodes.STATE_CONFLICT, 'Invitation is no longer usable');
+        }
+
+        const invitation = cleanMongoDoc<DbInvitation>(claimedDoc);
+
+        if (new Date(invitation.expires_at).getTime() <= Date.now()) {
+          if (!session) {
+            await invCol.updateOne(
+              { id: invitation.id },
+              { $set: { status: 'EXPIRED', updated_at: now }, $unset: { accepted_at: '' } }
+            );
+          }
+          throw new AppError(410, ErrorCodes.INVITATION_EXPIRED, 'This invitation has expired');
+        }
+
+        const normalizedEmail = invitation.email.trim().toLowerCase();
+        const existingUserDoc = await userCol.findOne(
+          { email: { $regex: `^${escapeRegex(normalizedEmail)}$`, $options: 'i' } },
+          session ? { session } : undefined
+        );
+        const existingUser = existingUserDoc ? cleanMongoDoc<DbUser>(existingUserDoc) : null;
+
+        if (existingUser && existingUser.is_active) {
+          if (!session) {
+            await invCol.updateOne(
+              { id: invitation.id },
+              { $set: { status: 'PENDING', updated_at: now }, $unset: { accepted_at: '' } }
+            );
+          }
+          throw AppError.conflict(`An active account with email ${normalizedEmail} already exists`);
+        }
+
+        if (existingUser && !existingUser.is_active && existingUser.organization_id !== invitation.organization_id) {
+          if (!session) {
+            await invCol.updateOne(
+              { id: invitation.id },
+              { $set: { status: 'PENDING', updated_at: now }, $unset: { accepted_at: '' } }
+            );
+          }
+          throw AppError.conflict(`Email ${normalizedEmail} is already associated with another organization`);
+        }
+
+        let finalUser: DbUser;
+        try {
+          if (existingUser && !existingUser.is_active) {
+            const updatedUserDoc = await userCol.findOneAndUpdate(
+              { id: existingUser.id, organization_id: invitation.organization_id },
+              {
+                $set: {
+                  name: invitation.name,
+                  role: invitation.role,
+                  password_hash: passwordHash,
+                  is_active: true,
+                  updated_at: now,
+                },
+              },
+              { returnDocument: 'after', ...(session ? { session } : {}) }
+            );
+            if (!updatedUserDoc) {
+              throw new Error('Failed to activate user account');
+            }
+            finalUser = cleanMongoDoc<DbUser>(updatedUserDoc);
+          } else {
+            finalUser = {
+              id: `usr-${crypto.randomUUID()}`,
+              organization_id: invitation.organization_id,
+              name: invitation.name,
+              email: normalizedEmail,
+              password_hash: passwordHash,
+              role: invitation.role,
+              is_active: true,
+              sso_subject: null,
+              created_at: now,
+              updated_at: now,
+            };
+            await userCol.insertOne({ ...finalUser } as any, session ? { session } : undefined);
+          }
+        } catch (err) {
+          if (!session) {
+            await invCol
+              .updateOne(
+                { id: invitation.id },
+                { $set: { status: 'PENDING', updated_at: now }, $unset: { accepted_at: '' } }
+              )
+              .catch(() => {});
+          }
+          throw err;
+        }
+
+        return { invitation, user: finalUser };
+      };
+
+      let result: { invitation: DbInvitation; user: DbUser };
+      if (supportsTransactions) {
+        const session = client.startSession();
+        try {
+          let txResult: { invitation: DbInvitation; user: DbUser } | undefined;
+          await session.withTransaction(async () => {
+            txResult = await executeAccept(session);
+          });
+          if (!txResult) {
+            throw new Error('Invitation acceptance transaction produced no result');
+          }
+          result = txResult;
+        } catch (err: any) {
+          if (err instanceof AppError && err.code === ErrorCodes.INVITATION_EXPIRED) {
+            await invCol
+              .updateOne({ token_hash: tokenHash, status: 'PENDING' }, { $set: { status: 'EXPIRED', updated_at: now } })
+              .catch(() => {});
+          }
+          throw err;
+        } finally {
+          await session.endSession();
+        }
+      } else {
+        result = await executeAccept();
+      }
+
+      // Sync in-memory caches
+      const invIdx = this.invitations.findIndex((i) => i.id === result.invitation.id);
+      if (invIdx >= 0) {
+        this.invitations[invIdx] = result.invitation;
+      } else {
+        this.invitations.push(result.invitation);
+      }
+
+      const usrIdx = this.users.findIndex((u) => u.id === result.user.id);
+      if (usrIdx >= 0) {
+        this.users[usrIdx] = result.user;
+      } else {
+        this.users.push(result.user);
+      }
+
+      return result;
+    }
+
+    // In-memory resilient store (synchronous check-and-flip before returning)
+    const invIdx = this.invitations.findIndex((inv) => inv.token_hash === tokenHash);
+    if (invIdx < 0) {
+      throw new AppError(404, ErrorCodes.INVALID_INVITATION, 'Invalid invitation token');
+    }
+
+    const inv = this.invitations[invIdx];
+    if (inv.status === 'ACCEPTED') {
+      throw new AppError(
+        409,
+        ErrorCodes.INVITATION_ALREADY_ACCEPTED,
+        'This invitation has already been accepted'
+      );
+    }
+    if (inv.status === 'REVOKED') {
+      throw new AppError(410, ErrorCodes.INVITATION_REVOKED, 'This invitation has been revoked');
+    }
+    if (inv.status === 'EXPIRED' || new Date(inv.expires_at).getTime() <= Date.now()) {
+      this.invitations[invIdx] = { ...inv, status: 'EXPIRED', updated_at: now };
+      throw new AppError(410, ErrorCodes.INVITATION_EXPIRED, 'This invitation has expired');
+    }
+
+    const normalizedEmail = inv.email.trim().toLowerCase();
+    const existingUserIdx = this.users.findIndex((u) => u.email.toLowerCase() === normalizedEmail);
+    const existingUser = existingUserIdx >= 0 ? this.users[existingUserIdx] : null;
+
+    if (existingUser && existingUser.is_active) {
+      throw AppError.conflict(`An active account with email ${normalizedEmail} already exists`);
+    }
+    if (existingUser && !existingUser.is_active && existingUser.organization_id !== inv.organization_id) {
+      throw AppError.conflict(`Email ${normalizedEmail} is already associated with another organization`);
+    }
+
+    // Atomically mark accepted before user creation/activation
+    const acceptedInvitation: DbInvitation = {
+      ...inv,
+      status: 'ACCEPTED',
+      accepted_at: now,
+      updated_at: now,
+    };
+    this.invitations[invIdx] = acceptedInvitation;
+
+    let finalUser: DbUser;
+    if (existingUser && !existingUser.is_active) {
+      finalUser = {
+        ...existingUser,
+        name: inv.name,
+        role: inv.role,
+        password_hash: passwordHash,
+        is_active: true,
+        updated_at: now,
+      };
+      this.users[existingUserIdx] = finalUser;
+    } else {
+      finalUser = {
+        id: `usr-${crypto.randomUUID()}`,
+        organization_id: inv.organization_id,
+        name: inv.name,
+        email: normalizedEmail,
+        password_hash: passwordHash,
+        role: inv.role,
+        is_active: true,
+        sso_subject: null,
+        created_at: now,
+        updated_at: now,
+      };
+      this.users.push(finalUser);
+    }
+
+    return {
+      invitation: { ...acceptedInvitation },
+      user: { ...finalUser },
+    };
+  }
+
+  public async updateUser(id: string, updates: Partial<DbUser>, orgId?: string): Promise<DbUser | null> {
+    if (orgId !== undefined && !orgId.trim()) return null;
+    const normalizedOrgId = orgId?.trim();
+
+    let existing: DbUser | null =
+      this.users.find((u) => u.id === id && (!normalizedOrgId || u.organization_id === normalizedOrgId)) || null;
     if (!existing && isMongoConnected()) {
       const col = getUsersCollection();
-      const doc = col ? await col.findOne({ id }) : null;
+      const doc = col
+        ? await col.findOne(normalizedOrgId ? { id, organization_id: normalizedOrgId } : { id })
+        : null;
       if (doc) existing = cleanMongoDoc<DbUser>(doc);
     }
     if (!existing) return null;
+    if (normalizedOrgId && existing.organization_id !== normalizedOrgId) return null;
 
     const updated: DbUser = {
       ...existing,
@@ -1298,7 +1840,10 @@ class Database {
 
     if (isMongoConnected()) {
       try {
-        await getUsersCollection()?.updateOne({ id }, { $set: updated });
+        await getUsersCollection()?.updateOne(
+          normalizedOrgId ? { id, organization_id: normalizedOrgId } : { id },
+          { $set: updated }
+        );
       } catch (err) {
         console.warn('[DB/Mongo] updateUser error:', (err as Error).message);
       }
@@ -1306,13 +1851,20 @@ class Database {
     return updated;
   }
 
-  public async deleteUser(id: string): Promise<boolean> {
+  public async deleteUser(id: string, orgId?: string): Promise<boolean> {
+    if (orgId !== undefined && !orgId.trim()) return false;
+    const normalizedOrgId = orgId?.trim();
+
     const lenBefore = this.users.length;
-    this.users = this.users.filter((u) => u.id !== id);
+    this.users = this.users.filter(
+      (u) => !(u.id === id && (!normalizedOrgId || u.organization_id === normalizedOrgId))
+    );
     let mongoDeleted = 0;
     if (isMongoConnected()) {
       try {
-        const res = await getUsersCollection()?.deleteOne({ id });
+        const res = await getUsersCollection()?.deleteOne(
+          normalizedOrgId ? { id, organization_id: normalizedOrgId } : { id }
+        );
         mongoDeleted = res?.deletedCount || 0;
       } catch (err) {
         console.warn('[DB/Mongo] deleteUser error:', (err as Error).message);
@@ -1323,14 +1875,16 @@ class Database {
 
   // API Key queries
   public async listApiKeysByOrg(organizationId: string): Promise<DbApiKey[]> {
+    if (!organizationId || !organizationId.trim()) return [];
+    const normalizedOrgId = organizationId.trim();
     if (isMongoConnected()) {
       const col = getApiKeysCollection();
       if (col) {
-        const keys = await col.find({ organization_id: organizationId, revoked_at: null }).toArray();
+        const keys = await col.find({ organization_id: normalizedOrgId, revoked_at: null }).toArray();
         return cleanMongoDocs<DbApiKey>(keys);
       }
     }
-    return this.apiKeys.filter((k) => k.organization_id === organizationId && !k.revoked_at);
+    return this.apiKeys.filter((k) => k.organization_id === normalizedOrgId && !k.revoked_at);
   }
 
   public async findApiKeyByPrefix(keyPrefix: string): Promise<DbApiKey | null> {
@@ -1414,10 +1968,15 @@ class Database {
       limit?: number;
     }
   ): Promise<{ data: DbChange[]; total: number }> {
+    if (!orgId || !orgId.trim()) {
+      return { data: [], total: 0 };
+    }
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getChangesCollection();
       if (col) {
-        const query: any = { organization_id: orgId };
+        const query: any = { organization_id: normalizedOrgId };
         if (filters?.status) query.status = filters.status;
         if (filters?.riskLevel) query['risk.level'] = filters.riskLevel;
         if (filters?.repository) query.repository = { $regex: filters.repository, $options: 'i' };
@@ -1437,7 +1996,7 @@ class Database {
       }
     }
 
-    let items = this.changes.filter((c) => c.organization_id === orgId);
+    let items = this.changes.filter((c) => c.organization_id === normalizedOrgId);
 
     if (filters?.status) {
       items = items.filter((c) => c.status === filters.status);
@@ -1461,11 +2020,14 @@ class Database {
   }
 
   public async getChangeById(id: string, orgId: string): Promise<DbChange | null> {
+    if (!orgId || !orgId.trim()) return null;
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getChangesCollection();
       if (col) {
         const doc = await col.findOne({
-          organization_id: orgId,
+          organization_id: normalizedOrgId,
           $or: [{ id }, { id: `pr-${id}` }, { number: Number(id) || -1 }, { external_id: id }],
         });
         return doc ? cleanMongoDoc<DbChange>(doc) : null;
@@ -1474,7 +2036,7 @@ class Database {
     return (
       this.changes.find(
         (c) =>
-          c.organization_id === orgId &&
+          c.organization_id === normalizedOrgId &&
           (c.id === id || c.id === `pr-${id}` || c.number === Number(id) || c.external_id === id)
       ) || null
     );
@@ -1482,9 +2044,14 @@ class Database {
 
   public async createChange(data: Omit<DbChange, 'id' | 'createdAt' | 'updatedAt'>): Promise<DbChange> {
     const now = new Date().toISOString();
+    const repoHash = crypto
+      .createHash('sha1')
+      .update(`${data.organization_id}:${data.repository.toLowerCase()}:${data.number}`)
+      .digest('hex')
+      .slice(0, 6);
     const newChange: DbChange = {
       ...data,
-      id: `pr-${data.number || crypto.randomUUID().slice(0, 8)}`,
+      id: data.number ? `pr-${data.number}-${repoHash}` : `pr-${crypto.randomUUID().slice(0, 8)}`,
       createdAt: now,
       updatedAt: now,
     };
@@ -1497,6 +2064,79 @@ class Database {
     }
     this.changes.unshift(newChange);
     return newChange;
+  }
+
+  public async findChangeByRepoAndNumber(
+    orgId: string,
+    repository: string,
+    prNumber: number
+  ): Promise<DbChange | null> {
+    if (!orgId || !orgId.trim()) return null;
+    const normalizedOrgId = orgId.trim();
+    const escapedRepo = repository.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    if (isMongoConnected()) {
+      const col = getChangesCollection();
+      if (col) {
+        const doc = await col.findOne({
+          organization_id: normalizedOrgId,
+          number: prNumber,
+          repository: { $regex: `^${escapedRepo}$`, $options: 'i' },
+        });
+        return doc ? cleanMongoDoc<DbChange>(doc) : null;
+      }
+    }
+
+    return (
+      this.changes.find(
+        (c) =>
+          c.organization_id === normalizedOrgId &&
+          c.number === prNumber &&
+          c.repository.toLowerCase() === repository.trim().toLowerCase()
+      ) || null
+    );
+  }
+
+  public async upsertChangeByRepoAndNumber(
+    orgId: string,
+    repository: string,
+    prNumber: number,
+    data: Omit<DbChange, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<{ change: DbChange; isUpdate: boolean }> {
+    const existing = await this.findChangeByRepoAndNumber(orgId, repository, prNumber);
+    if (!existing) {
+      const created = await this.createChange(data);
+      return { change: created, isUpdate: false };
+    }
+
+    const updated: DbChange = {
+      ...existing,
+      ...data,
+      id: existing.id,
+      organization_id: orgId,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const idx = this.changes.findIndex((c) => c.id === existing.id && c.organization_id === orgId);
+    if (idx >= 0) {
+      this.changes[idx] = updated;
+    } else {
+      this.changes.unshift(updated);
+    }
+
+    if (isMongoConnected()) {
+      try {
+        await getChangesCollection()?.updateOne(
+          { id: existing.id, organization_id: orgId },
+          { $set: updated }
+        );
+      } catch (err) {
+        console.warn('[DB/Mongo] upsertChangeByRepoAndNumber error:', (err as Error).message);
+      }
+    }
+
+    return { change: updated, isUpdate: true };
   }
 
   public async updateChangeStatus(id: string, status: DbChange['status'], orgId: string): Promise<DbChange | null> {
@@ -1595,25 +2235,31 @@ class Database {
 
   // --- Policy Queries ---
   public async listPolicies(orgId: string): Promise<Policy[]> {
+    if (!orgId || !orgId.trim()) return [];
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getPoliciesCollection();
       if (col) {
-        const docs = await col.find({ organizationId: orgId }).toArray();
+        const docs = await col.find({ organizationId: normalizedOrgId }).toArray();
         return cleanMongoDocs<Policy>(docs);
       }
     }
-    return this.policies.filter((p) => p.organizationId === orgId);
+    return this.policies.filter((p) => p.organizationId === normalizedOrgId);
   }
 
   public async getPolicyById(id: string, orgId: string): Promise<Policy | null> {
+    if (!orgId || !orgId.trim()) return null;
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getPoliciesCollection();
       if (col) {
-        const doc = await col.findOne({ id, organizationId: orgId });
+        const doc = await col.findOne({ id, organizationId: normalizedOrgId });
         return doc ? cleanMongoDoc<Policy>(doc) : null;
       }
     }
-    return this.policies.find((p) => p.id === id && p.organizationId === orgId) || null;
+    return this.policies.find((p) => p.id === id && p.organizationId === normalizedOrgId) || null;
   }
 
   public async createPolicy(
@@ -1628,9 +2274,21 @@ class Database {
       lastUpdatedAt: new Date().toISOString(),
       updatedBy: authorName,
     };
+    const initialVersion: PolicyVersion = {
+      id: `ver-${crypto.randomUUID().slice(0, 8)}`,
+      organizationId: data.organizationId,
+      policyId: newPolicy.id,
+      version: 1,
+      snapshot: JSON.parse(JSON.stringify(newPolicy)),
+      createdAt: newPolicy.lastUpdatedAt,
+      createdBy: authorName,
+    };
+    this.policyVersions.push(initialVersion);
+
     if (isMongoConnected()) {
       try {
         await getPoliciesCollection()?.insertOne({ ...newPolicy } as any);
+        await getPolicyVersionsCollection()?.insertOne({ ...initialVersion } as any);
       } catch (err) {
         console.warn('[DB/Mongo] createPolicy error:', (err as Error).message);
       }
@@ -1651,6 +2309,7 @@ class Database {
     // Snapshot previous version
     const prevVersion: PolicyVersion = {
       id: `ver-${crypto.randomUUID().slice(0, 8)}`,
+      organizationId: orgId,
       policyId: policy.id,
       version: policy.version,
       snapshot: JSON.parse(JSON.stringify(policy)),
@@ -1678,6 +2337,7 @@ class Database {
 
     if (isMongoConnected()) {
       try {
+        await getPolicyVersionsCollection()?.insertOne({ ...prevVersion } as any);
         await getPoliciesCollection()?.updateOne({ id, organizationId: orgId }, { $set: updated });
       } catch (err) {
         console.warn('[DB/Mongo] updatePolicy error:', (err as Error).message);
@@ -1687,8 +2347,333 @@ class Database {
     return { policy: updated, previousVersion: prevVersion };
   }
 
-  public async getPolicyVersions(policyId: string): Promise<PolicyVersion[]> {
+  public async getPolicyVersions(policyId: string, orgId?: string): Promise<PolicyVersion[]> {
+    if (orgId !== undefined) {
+      const owned = await this.getPolicyById(policyId, orgId);
+      if (!owned) return [];
+    }
+    if (isMongoConnected()) {
+      const col = getPolicyVersionsCollection();
+      if (col) {
+        const query: Record<string, any> = { policyId };
+        if (orgId) query.organizationId = orgId;
+        const docs = await col.find(query).sort({ version: -1 }).toArray();
+        return cleanMongoDocs<PolicyVersion>(docs);
+      }
+    }
     return this.policyVersions.filter((v) => v.policyId === policyId).sort((a, b) => b.version - a.version);
+  }
+
+  // --- Policy Evaluation & GitHub Webhook / Repository Persistence ---
+  public async savePolicyEvaluation(record: PolicyEvaluationRecord): Promise<PolicyEvaluationRecord> {
+    if (!record.organizationId || !record.organizationId.trim()) {
+      throw new Error('PolicyEvaluationRecord requires a non-empty organizationId');
+    }
+    this.policyEvaluations.unshift(record);
+    if (isMongoConnected()) {
+      try {
+        await getPolicyEvaluationsCollection()?.insertOne({ ...record } as any);
+      } catch (err) {
+        console.warn('[DB/Mongo] savePolicyEvaluation error:', (err as Error).message);
+      }
+    }
+    return record;
+  }
+
+  public async listPolicyEvaluations(
+    orgId: string,
+    filters?: { changeId?: string; policyId?: string; deploymentId?: string }
+  ): Promise<PolicyEvaluationRecord[]> {
+    if (!orgId || !orgId.trim()) return [];
+    const normalizedOrgId = orgId.trim();
+
+    if (isMongoConnected()) {
+      const col = getPolicyEvaluationsCollection();
+      if (col) {
+        const query: Record<string, any> = { organizationId: normalizedOrgId };
+        if (filters?.changeId) query.changeId = filters.changeId;
+        if (filters?.policyId) query.policyId = filters.policyId;
+        if (filters?.deploymentId) query.deploymentId = filters.deploymentId;
+        const docs = await col.find(query).sort({ evaluatedAt: -1 }).toArray();
+        return cleanMongoDocs<PolicyEvaluationRecord>(docs);
+      }
+    }
+
+    return this.policyEvaluations
+      .filter(
+        (e) =>
+          e.organizationId === normalizedOrgId &&
+          (!filters?.changeId || e.changeId === filters.changeId) &&
+          (!filters?.policyId || e.policyId === filters.policyId) &&
+          (!filters?.deploymentId || e.deploymentId === filters.deploymentId)
+      )
+      .sort((a, b) => Date.parse(b.evaluatedAt) - Date.parse(a.evaluatedAt));
+  }
+
+  public async tryAcquireWebhookDelivery(
+    record: Omit<WebhookDeliveryRecord, 'id'>
+  ): Promise<{ acquired: boolean; existing?: WebhookDeliveryRecord }> {
+    const fullRecord: WebhookDeliveryRecord = {
+      ...record,
+      id: `wh-${crypto.randomUUID().slice(0, 10)}`,
+    };
+
+    if (isMongoConnected()) {
+      const col = getWebhookDeliveriesCollection();
+      if (col) {
+        try {
+          await col.insertOne({ ...fullRecord } as any);
+          return { acquired: true };
+        } catch (err: any) {
+          if (err?.code === 11000) {
+            const existing = await col.findOne({ deliveryId: record.deliveryId });
+            return {
+              acquired: false,
+              existing: existing ? cleanMongoDoc<WebhookDeliveryRecord>(existing) : undefined,
+            };
+          }
+          throw err;
+        }
+      }
+    }
+
+    const existingMem = this.webhookDeliveries.find((d) => d.deliveryId === record.deliveryId);
+    if (existingMem) {
+      return { acquired: false, existing: existingMem };
+    }
+    this.webhookDeliveries.unshift(fullRecord);
+    return { acquired: true };
+  }
+
+  public async updateWebhookDelivery(
+    deliveryId: string,
+    updates: Partial<WebhookDeliveryRecord>
+  ): Promise<void> {
+    if (!deliveryId || !deliveryId.trim()) return;
+    const idx = this.webhookDeliveries.findIndex((d) => d.deliveryId === deliveryId);
+    if (idx >= 0) {
+      this.webhookDeliveries[idx] = { ...this.webhookDeliveries[idx], ...updates };
+    }
+
+    if (isMongoConnected()) {
+      try {
+        await getWebhookDeliveriesCollection()?.updateOne({ deliveryId }, { $set: updates });
+      } catch (err) {
+        console.warn('[DB/Mongo] updateWebhookDelivery error:', (err as Error).message);
+      }
+    }
+  }
+
+  public async listWebhookDeliveries(orgId: string, limit = 25): Promise<WebhookDeliveryRecord[]> {
+    if (!orgId || !orgId.trim()) return [];
+    const normalizedOrgId = orgId.trim();
+
+    if (isMongoConnected()) {
+      const col = getWebhookDeliveriesCollection();
+      if (col) {
+        const docs = await col
+          .find({ organizationId: normalizedOrgId })
+          .sort({ receivedAt: -1 })
+          .limit(limit)
+          .toArray();
+        return cleanMongoDocs<WebhookDeliveryRecord>(docs);
+      }
+    }
+
+    return this.webhookDeliveries
+      .filter((d) => d.organizationId === normalizedOrgId)
+      .slice(0, limit);
+  }
+
+  public async upsertGitHubRepositoryMapping(
+    mapping: Omit<GitHubRepositoryMapping, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<GitHubRepositoryMapping> {
+    if (!mapping.organizationId || !mapping.organizationId.trim()) {
+      throw new Error('GitHubRepositoryMapping requires a non-empty organizationId');
+    }
+    const normalizedOrgId = mapping.organizationId.trim();
+    const normalizedFullName = mapping.fullName.trim().toLowerCase();
+    const [ownerPart, namePart] = normalizedFullName.split('/');
+    const now = new Date().toISOString();
+
+    let existing: GitHubRepositoryMapping | null = null;
+    if (isMongoConnected()) {
+      const col = getGitHubRepositoriesCollection();
+      if (col) {
+        const doc = await col.findOne({ organizationId: normalizedOrgId, fullName: normalizedFullName });
+        if (doc) existing = cleanMongoDoc<GitHubRepositoryMapping>(doc);
+      }
+    } else {
+      existing =
+        this.githubRepositories.find(
+          (r) => r.organizationId === normalizedOrgId && r.fullName === normalizedFullName
+        ) || null;
+    }
+
+    const record: GitHubRepositoryMapping = {
+      ...mapping,
+      id: existing?.id || `ghr-${crypto.randomUUID().slice(0, 8)}`,
+      organizationId: normalizedOrgId,
+      fullName: normalizedFullName,
+      owner: mapping.owner || ownerPart || '',
+      name: mapping.name || namePart || '',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const idx = this.githubRepositories.findIndex(
+      (r) => r.organizationId === normalizedOrgId && r.fullName === normalizedFullName
+    );
+    if (idx >= 0) {
+      this.githubRepositories[idx] = record;
+    } else {
+      this.githubRepositories.unshift(record);
+    }
+
+    if (isMongoConnected()) {
+      try {
+        await getGitHubRepositoriesCollection()?.replaceOne(
+          { organizationId: normalizedOrgId, fullName: normalizedFullName },
+          record as any,
+          { upsert: true }
+        );
+      } catch (err) {
+        console.warn('[DB/Mongo] upsertGitHubRepositoryMapping error:', (err as Error).message);
+      }
+    }
+
+    return record;
+  }
+
+  public async listGitHubRepositoryMappings(orgId: string): Promise<GitHubRepositoryMapping[]> {
+    if (!orgId || !orgId.trim()) return [];
+    const normalizedOrgId = orgId.trim();
+
+    if (isMongoConnected()) {
+      const col = getGitHubRepositoriesCollection();
+      if (col) {
+        const docs = await col.find({ organizationId: normalizedOrgId }).toArray();
+        return cleanMongoDocs<GitHubRepositoryMapping>(docs);
+      }
+    }
+    return this.githubRepositories.filter((r) => r.organizationId === normalizedOrgId);
+  }
+
+  public async findGitHubRepositoryMapping(fullName: string): Promise<GitHubRepositoryMapping | null> {
+    const normalized = fullName.trim().toLowerCase();
+    if (!normalized) return null;
+
+    if (isMongoConnected()) {
+      const col = getGitHubRepositoriesCollection();
+      if (col) {
+        const doc = await col.findOne({ fullName: normalized });
+        return doc ? cleanMongoDoc<GitHubRepositoryMapping>(doc) : null;
+      }
+    }
+    return this.githubRepositories.find((r) => r.fullName === normalized) || null;
+  }
+
+  public async buildBlastRadiusInputs(
+    orgId: string,
+    repository?: string
+  ): Promise<{
+    rootServiceId: string;
+    services: Map<string, ServiceNode>;
+    dependencies: DependencyEdge[];
+    history: HistoricalRecord[];
+    hasDependencyData: boolean;
+  }> {
+    if (!orgId || !orgId.trim()) {
+      return {
+        rootServiceId: '',
+        services: new Map(),
+        dependencies: [],
+        history: [],
+        hasDependencyData: false,
+      };
+    }
+
+    const [orgServices, changesResult, incidents, repoMapping] = await Promise.all([
+      this.listServices(orgId),
+      this.listChanges(orgId, { page: 1, limit: 200 }),
+      this.listIncidents(orgId),
+      repository ? this.findGitHubRepositoryMapping(repository) : Promise.resolve(null),
+    ]);
+
+    const servicesMap = new Map<string, ServiceNode>();
+    const dependencies: DependencyEdge[] = [];
+    let rootServiceId = repoMapping?.serviceId || '';
+
+    for (const svc of orgServices) {
+      servicesMap.set(svc.id, {
+        id: svc.id,
+        name: svc.name,
+        tier: svc.tier,
+        health: svc.health === 'DEGRADED' ? 'WARNING' : svc.health,
+        currentErrorRate: `${svc.telemetry?.errorRate ?? 0}%`,
+      });
+
+      if (
+        !rootServiceId &&
+        repository &&
+        svc.repository &&
+        svc.repository.trim().toLowerCase() === repository.trim().toLowerCase()
+      ) {
+        rootServiceId = svc.id;
+      }
+
+      for (const dep of svc.dependencies || []) {
+        if (!servicesMap.has(dep.id)) {
+          servicesMap.set(dep.id, {
+            id: dep.id,
+            name: dep.name,
+            tier: dep.type === 'DATABASE' ? 'TIER_1' : 'TIER_2',
+            health:
+              dep.health === 'DOWN'
+                ? 'CRITICAL'
+                : dep.health === 'DEGRADED'
+                  ? 'WARNING'
+                  : dep.health,
+            currentErrorRate: 'N/A',
+          });
+        }
+        dependencies.push({
+          sourceId: svc.id,
+          targetId: dep.id,
+          depType: dep.type,
+        });
+      }
+    }
+
+    const history: HistoricalRecord[] = changesResult.data
+      .filter((c) => c.diffs && c.diffs.length > 0)
+      .map((c) => {
+        const linkedIncident = incidents.find((i) => i.relatedChangeId === c.id);
+        let outcome: HistoricalRecord['outcome'] = 'SUCCESSFUL';
+        if (linkedIncident) {
+          outcome = 'INCIDENT';
+        } else if (c.status === 'REJECTED' || c.status === 'POLICY_BLOCKED') {
+          outcome = 'PAUSED';
+        }
+        return {
+          id: c.id,
+          prNumber: c.number,
+          title: c.title,
+          repository: c.repository,
+          files: (c.diffs || []).map((d) => d.filename),
+          outcome,
+          date: c.createdAt,
+          summary: c.risk?.summary || c.title,
+        };
+      });
+
+    return {
+      rootServiceId,
+      services: servicesMap,
+      dependencies,
+      history,
+      hasDependencyData: Boolean(rootServiceId && servicesMap.has(rootServiceId)),
+    };
   }
 
   // --- Audit Queries ---
@@ -1794,10 +2779,13 @@ class Database {
     orgId: string,
     filters?: { environment?: string; status?: string; serviceId?: string }
   ): Promise<Deployment[]> {
+    if (!orgId || !orgId.trim()) return [];
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getDeploymentsCollection();
       if (col) {
-        const query: any = { organizationId: orgId };
+        const query: any = { organizationId: normalizedOrgId };
         if (filters?.environment) query.environment = filters.environment;
         if (filters?.status) query.status = filters.status;
         if (filters?.serviceId) query.serviceId = filters.serviceId;
@@ -1806,7 +2794,7 @@ class Database {
       }
     }
 
-    let list = this.deployments.filter((d) => d.organizationId === orgId);
+    let list = this.deployments.filter((d) => d.organizationId === normalizedOrgId);
     if (filters?.environment) {
       list = list.filter((d) => d.environment === filters.environment);
     }
@@ -1819,15 +2807,28 @@ class Database {
     return list;
   }
 
-  public async getDeploymentById(id: string): Promise<Deployment | null> {
+  public async getDeploymentById(id: string, orgId?: string): Promise<Deployment | null> {
+    if (orgId !== undefined && !orgId.trim()) return null;
+    const normalizedOrgId = orgId?.trim();
+
     if (isMongoConnected()) {
       const col = getDeploymentsCollection();
       if (col) {
-        const doc = await col.findOne({ $or: [{ id }, { serviceId: id }] });
+        const query: Record<string, any> = { $or: [{ id }, { serviceId: id }] };
+        if (normalizedOrgId) {
+          query.organizationId = normalizedOrgId;
+        }
+        const doc = await col.findOne(query);
         return doc ? cleanMongoDoc<Deployment>(doc) : null;
       }
     }
-    return this.deployments.find((d) => d.id === id || d.serviceId === id) || null;
+    return (
+      this.deployments.find(
+        (d) =>
+          (d.id === id || d.serviceId === id) &&
+          (!normalizedOrgId || d.organizationId === normalizedOrgId)
+      ) || null
+    );
   }
 
   public async createDeployment(
@@ -1867,14 +2868,25 @@ class Database {
   public async updateDeploymentState(
     id: string,
     targetStatus: DeploymentStatus,
-    updates?: Partial<Deployment> & { expectedStatus?: DeploymentStatus }
+    updates?: Partial<Deployment> & { expectedStatus?: DeploymentStatus },
+    orgId?: string
   ): Promise<Deployment> {
-    let dep = this.deployments.find((d) => d.id === id);
-    if (!dep && isMongoConnected()) {
-      const doc = await this.getDeploymentById(id);
-      if (doc) dep = doc;
+    if (orgId !== undefined && !orgId.trim()) {
+      const err = new Error(`Deployment ${id} not found`);
+      (err as any).statusCode = 404;
+      (err as any).code = 'NOT_FOUND';
+      throw err;
     }
-    if (!dep) {
+    const normalizedOrgId = orgId?.trim();
+
+    let dep = this.deployments.find(
+      (d) => d.id === id && (!normalizedOrgId || d.organizationId === normalizedOrgId)
+    );
+    if (!dep && isMongoConnected()) {
+      const doc = await this.getDeploymentById(id, normalizedOrgId);
+      if (doc && doc.id === id) dep = doc;
+    }
+    if (!dep || (normalizedOrgId && dep.organizationId !== normalizedOrgId)) {
       const err = new Error(`Deployment ${id} not found`);
       (err as any).statusCode = 404;
       (err as any).code = 'NOT_FOUND';
@@ -1910,7 +2922,7 @@ class Database {
       try {
         const { expectedStatus, ...rest } = updates || {};
         await getDeploymentsCollection()?.updateOne(
-          { id },
+          normalizedOrgId ? { id, organizationId: normalizedOrgId } : { id },
           { $set: { status: targetStatus, updatedAt: dep.updatedAt, ...rest } }
         );
       } catch (err) {
@@ -1923,25 +2935,41 @@ class Database {
 
   // --- Incident Queries ---
   public async listIncidents(orgId: string): Promise<Incident[]> {
+    if (!orgId || !orgId.trim()) return [];
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getIncidentsCollection();
       if (col) {
-        const docs = await col.find({ organizationId: orgId }).sort({ startedAt: -1 }).toArray();
+        const docs = await col.find({ organizationId: normalizedOrgId }).sort({ startedAt: -1 }).toArray();
         return cleanMongoDocs<Incident>(docs);
       }
     }
-    return this.incidents.filter((inc) => inc.organizationId === orgId);
+    return this.incidents.filter((inc) => inc.organizationId === normalizedOrgId);
   }
 
-  public async getIncidentById(id: string): Promise<Incident | null> {
+  public async getIncidentById(id: string, orgId?: string): Promise<Incident | null> {
+    if (orgId !== undefined && !orgId.trim()) return null;
+    const normalizedOrgId = orgId?.trim();
+
     if (isMongoConnected()) {
       const col = getIncidentsCollection();
       if (col) {
-        const doc = await col.findOne({ $or: [{ id }, { code: id }] });
+        const query: Record<string, any> = { $or: [{ id }, { code: id }] };
+        if (normalizedOrgId) {
+          query.organizationId = normalizedOrgId;
+        }
+        const doc = await col.findOne(query);
         return doc ? cleanMongoDoc<Incident>(doc) : null;
       }
     }
-    return this.incidents.find((inc) => inc.id === id || inc.code === id) || null;
+    return (
+      this.incidents.find(
+        (inc) =>
+          (inc.id === id || inc.code === id) &&
+          (!normalizedOrgId || inc.organizationId === normalizedOrgId)
+      ) || null
+    );
   }
 
   public async createIncident(data: any): Promise<Incident> {
@@ -2002,13 +3030,28 @@ class Database {
     return incident;
   }
 
-  public async updateIncidentStatus(id: string, status: IncidentStatus, comment?: string): Promise<Incident> {
-    let inc = this.incidents.find((i) => i.id === id || i.code === id);
+  public async updateIncidentStatus(
+    id: string,
+    status: IncidentStatus,
+    comment?: string,
+    orgId?: string
+  ): Promise<Incident> {
+    if (orgId !== undefined && !orgId.trim()) {
+      const err = new Error(`Incident ${id} not found`);
+      (err as any).statusCode = 404;
+      (err as any).code = 'NOT_FOUND';
+      throw err;
+    }
+    const normalizedOrgId = orgId?.trim();
+
+    let inc = this.incidents.find(
+      (i) => (i.id === id || i.code === id) && (!normalizedOrgId || i.organizationId === normalizedOrgId)
+    );
     if (!inc && isMongoConnected()) {
-      const doc = await this.getIncidentById(id);
+      const doc = await this.getIncidentById(id, normalizedOrgId);
       if (doc) inc = doc;
     }
-    if (!inc) {
+    if (!inc || (normalizedOrgId && inc.organizationId !== normalizedOrgId)) {
       const err = new Error(`Incident ${id} not found`);
       (err as any).statusCode = 404;
       (err as any).code = 'NOT_FOUND';
@@ -2038,8 +3081,10 @@ class Database {
 
     if (isMongoConnected()) {
       try {
+        const filter: Record<string, any> = { $or: [{ id }, { code: id }] };
+        if (normalizedOrgId) filter.organizationId = normalizedOrgId;
         await getIncidentsCollection()?.updateOne(
-          { $or: [{ id }, { code: id }] },
+          filter,
           { $set: { status, resolvedAt: inc.resolvedAt, durationFormatted: inc.durationFormatted, timeline: inc.timeline } }
         );
       } catch (err) {
@@ -2050,13 +3095,27 @@ class Database {
     return inc;
   }
 
-  public async updateIncidentRca(id: string, rca: Partial<Incident['rootCauseAnalysis']>): Promise<Incident> {
-    let inc = this.incidents.find((i) => i.id === id || i.code === id);
+  public async updateIncidentRca(
+    id: string,
+    rca: Partial<Incident['rootCauseAnalysis']>,
+    orgId?: string
+  ): Promise<Incident> {
+    if (orgId !== undefined && !orgId.trim()) {
+      const err = new Error(`Incident ${id} not found`);
+      (err as any).statusCode = 404;
+      (err as any).code = 'NOT_FOUND';
+      throw err;
+    }
+    const normalizedOrgId = orgId?.trim();
+
+    let inc = this.incidents.find(
+      (i) => (i.id === id || i.code === id) && (!normalizedOrgId || i.organizationId === normalizedOrgId)
+    );
     if (!inc && isMongoConnected()) {
-      const doc = await this.getIncidentById(id);
+      const doc = await this.getIncidentById(id, normalizedOrgId);
       if (doc) inc = doc;
     }
-    if (!inc) {
+    if (!inc || (normalizedOrgId && inc.organizationId !== normalizedOrgId)) {
       const err = new Error(`Incident ${id} not found`);
       (err as any).statusCode = 404;
       (err as any).code = 'NOT_FOUND';
@@ -2067,8 +3126,10 @@ class Database {
 
     if (isMongoConnected()) {
       try {
+        const filter: Record<string, any> = { $or: [{ id }, { code: id }] };
+        if (normalizedOrgId) filter.organizationId = normalizedOrgId;
         await getIncidentsCollection()?.updateOne(
-          { $or: [{ id }, { code: id }] },
+          filter,
           { $set: { rootCauseAnalysis: inc.rootCauseAnalysis } }
         );
       } catch (err) {
@@ -2084,10 +3145,13 @@ class Database {
     orgId: string,
     filters?: { tier?: string; health?: string; environment?: string }
   ): Promise<Service[]> {
+    if (!orgId || !orgId.trim()) return [];
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getServicesCollection();
       if (col) {
-        const query: any = { organizationId: orgId };
+        const query: any = { organizationId: normalizedOrgId };
         if (filters?.tier) query.tier = filters.tier;
         if (filters?.health) query.health = filters.health;
         if (filters?.environment) query.environment = filters.environment;
@@ -2096,7 +3160,7 @@ class Database {
       }
     }
 
-    let list = this.fullServices.filter((s) => s.organizationId === orgId);
+    let list = this.fullServices.filter((s) => s.organizationId === normalizedOrgId);
     if (filters?.tier) {
       list = list.filter((s) => s.tier === filters.tier);
     }
@@ -2109,19 +3173,28 @@ class Database {
     return list;
   }
 
-  public async getServiceById(id: string): Promise<Service | null> {
+  public async getServiceById(id: string, orgId?: string): Promise<Service | null> {
+    if (orgId !== undefined && !orgId.trim()) return null;
+    const normalizedOrgId = orgId?.trim();
+
     if (isMongoConnected()) {
       const col = getServicesCollection();
       if (col) {
-        const doc = await col.findOne({
+        const query: Record<string, any> = {
           $or: [{ id }, { slug: id }, { name: { $regex: `^${id}$`, $options: 'i' } }],
-        });
+        };
+        if (normalizedOrgId) {
+          query.organizationId = normalizedOrgId;
+        }
+        const doc = await col.findOne(query);
         return doc ? cleanMongoDoc<Service>(doc) : null;
       }
     }
     return (
       this.fullServices.find(
-        (s) => s.id === id || s.slug === id || s.name.toLowerCase() === id.toLowerCase()
+        (s) =>
+          (!normalizedOrgId || s.organizationId === normalizedOrgId) &&
+          (s.id === id || s.slug === id || s.name.toLowerCase() === id.toLowerCase())
       ) || null
     );
   }
@@ -2240,15 +3313,25 @@ class Database {
 
   // --- Settings Queries & Mutation ---
   public async getSettings(orgId: string): Promise<OrgSettings> {
+    if (!orgId || !orgId.trim()) {
+      return createNeutralSettings();
+    }
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getSettingsCollection();
       if (col) {
-        const doc = await col.findOne({ organization_id: orgId });
+        const doc = await col.findOne({ organization_id: normalizedOrgId });
         if (doc && doc.settings) return doc.settings;
         return createNeutralSettings();
       }
     }
-    return JSON.parse(JSON.stringify(this.settings));
+
+    const stored = this.orgSettings.get(normalizedOrgId);
+    if (stored) {
+      return JSON.parse(JSON.stringify(stored));
+    }
+    return createNeutralSettings();
   }
 
   public async updateSettings(
@@ -2256,7 +3339,13 @@ class Database {
     section: keyof OrgSettings,
     data: any
   ): Promise<OrgSettings> {
-    const current = await this.getSettings(orgId);
+    if (!orgId || !orgId.trim()) {
+      const err = new Error('Organization ID is required to update settings');
+      (err as any).statusCode = 400;
+      throw err;
+    }
+    const normalizedOrgId = orgId.trim();
+    const current = await this.getSettings(normalizedOrgId);
     if (!(section in current)) {
       const err = new Error(`Unknown settings section: ${String(section)}`);
       (err as any).statusCode = 400;
@@ -2269,13 +3358,13 @@ class Database {
       Object.assign(current[section], data);
     }
 
-    this.settings = JSON.parse(JSON.stringify(current));
+    this.orgSettings.set(normalizedOrgId, JSON.parse(JSON.stringify(current)));
 
     if (isMongoConnected()) {
       try {
         await getSettingsCollection()?.updateOne(
-          { organization_id: orgId },
-          { $set: { organization_id: orgId, settings: current } },
+          { organization_id: normalizedOrgId },
+          { $set: { organization_id: normalizedOrgId, settings: current } },
           { upsert: true }
         );
       } catch (err) {
@@ -2288,47 +3377,174 @@ class Database {
 
   // --- Integrations Queries & Mutation ---
   public async listIntegrations(orgId: string): Promise<IntegrationRecord[]> {
+    if (!orgId || !orgId.trim()) return [];
+    const normalizedOrgId = orgId.trim();
+
     if (isMongoConnected()) {
       const col = getIntegrationsCollection();
       if (col) {
         const docs = await col
-          .find({ $or: [{ organizationId: orgId }, { organization_id: orgId }] } as any)
+          .find({ $or: [{ organizationId: normalizedOrgId }, { organization_id: normalizedOrgId }] } as any)
           .toArray();
         return cleanMongoDocs<IntegrationRecord>(docs);
       }
     }
-    return [...this.integrations];
+    return this.integrations.filter(
+      (i) => (i.organizationId || (i as any).organization_id) === normalizedOrgId
+    );
   }
 
-  public async getIntegrationById(id: string): Promise<IntegrationRecord | null> {
+  public async listConnectedIntegrationsAllOrgs(): Promise<IntegrationRecord[]> {
     if (isMongoConnected()) {
       const col = getIntegrationsCollection();
       if (col) {
-        const doc = await col.findOne({ id });
+        const docs = await col.find({ status: 'CONNECTED' }).toArray();
+        return cleanMongoDocs<IntegrationRecord>(docs);
+      }
+    }
+    return this.integrations.filter((i) => i.status === 'CONNECTED');
+  }
+
+  public async getIntegrationById(id: string, orgId?: string): Promise<IntegrationRecord | null> {
+    if (orgId !== undefined && !orgId.trim()) return null;
+    const normalizedOrgId = orgId?.trim();
+
+    if (isMongoConnected()) {
+      const col = getIntegrationsCollection();
+      if (col) {
+        const query: Record<string, any> = normalizedOrgId
+          ? { id, $or: [{ organizationId: normalizedOrgId }, { organization_id: normalizedOrgId }] }
+          : { id };
+        const doc = await col.findOne(query);
         return doc ? cleanMongoDoc<IntegrationRecord>(doc) : null;
       }
     }
-    return this.integrations.find((i) => i.id === id) || null;
+    return (
+      this.integrations.find(
+        (i) =>
+          i.id === id &&
+          (!normalizedOrgId ||
+            (i.organizationId || (i as any).organization_id) === normalizedOrgId)
+      ) || null
+    );
   }
 
   public async updateIntegration(
     id: string,
-    updates: Partial<IntegrationRecord>
+    updates: Partial<IntegrationRecord>,
+    orgId?: string
   ): Promise<IntegrationRecord> {
-    let int: IntegrationRecord | null = this.integrations.find((i) => i.id === id) || null;
-    if (!int && isMongoConnected()) {
-      int = await this.getIntegrationById(id);
-    }
-    if (!int) {
+    if (orgId !== undefined && !orgId.trim()) {
       const err = new Error(`Integration ${id} not found`);
       (err as any).statusCode = 404;
       throw err;
     }
-    Object.assign(int, updates, { lastSyncAt: new Date().toISOString() });
+    const normalizedOrgId = orgId?.trim();
+
+    let int: IntegrationRecord | null =
+      this.integrations.find(
+        (i) =>
+          i.id === id &&
+          (!normalizedOrgId ||
+            (i.organizationId || (i as any).organization_id) === normalizedOrgId)
+      ) || null;
+    if (!int && isMongoConnected()) {
+      int = await this.getIntegrationById(id, normalizedOrgId);
+    }
+    if (!int && normalizedOrgId) {
+      const catalogDefaults: Record<string, Omit<IntegrationRecord, 'id' | 'organizationId'>> = {
+        'int-github': {
+          name: 'GitHub',
+          category: 'VCS',
+          description: 'GitHub App pull request ingestion, diff retrieval, and webhook verification.',
+          iconName: 'Github',
+          status: 'DISCONNECTED',
+          lastSyncAt: 'Never',
+          connectedRepositoriesOrClusters: 0,
+          config: {},
+        },
+        'int-prometheus': {
+          name: 'Prometheus',
+          category: 'OBSERVABILITY',
+          description: 'PromQL canary error rate and P95 latency verification telemetry.',
+          iconName: 'Activity',
+          status: 'DISCONNECTED',
+          lastSyncAt: 'Never',
+          connectedRepositoriesOrClusters: 0,
+          config: {},
+        },
+        'int-argo': {
+          name: 'Argo Rollouts',
+          category: 'PROGRESSIVE_DELIVERY',
+          description: 'Kubernetes canary traffic progression and rollback controller.',
+          iconName: 'Cpu',
+          status: 'DISCONNECTED',
+          lastSyncAt: 'Never',
+          connectedRepositoriesOrClusters: 0,
+          config: {},
+        },
+        'int-k8s': {
+          name: 'Kubernetes',
+          category: 'CONTAINER_ORCHESTRATION',
+          description: 'Target cluster endpoint configuration for rollout orchestration.',
+          iconName: 'Server',
+          status: 'DISCONNECTED',
+          lastSyncAt: 'Never',
+          connectedRepositoriesOrClusters: 0,
+          config: {},
+        },
+        'int-slack': {
+          name: 'Slack',
+          category: 'NOTIFICATIONS',
+          description: 'Incident, policy block, and rollback alert notifications.',
+          iconName: 'MessageSquare',
+          status: 'DISCONNECTED',
+          lastSyncAt: 'Never',
+          connectedRepositoriesOrClusters: 0,
+          config: {},
+        },
+      };
+
+      const template = catalogDefaults[id];
+      if (template) {
+        int = {
+          id,
+          organizationId: normalizedOrgId,
+          ...template,
+          ...updates,
+          config: { ...template.config, ...(updates.config || {}) },
+          lastSyncAt: new Date().toISOString(),
+        };
+        this.integrations.push(int);
+        if (isMongoConnected()) {
+          try {
+            await getIntegrationsCollection()?.replaceOne(
+              { id, organizationId: normalizedOrgId } as any,
+              int as any,
+              { upsert: true }
+            );
+          } catch (err) {
+            console.warn('[DB/Mongo] upsertIntegration error:', (err as Error).message);
+          }
+        }
+        return { ...int };
+      }
+    }
+
+    if (!int || (normalizedOrgId && (int.organizationId || (int as any).organization_id) !== normalizedOrgId)) {
+      const err = new Error(`Integration ${id} not found`);
+      (err as any).statusCode = 404;
+      throw err;
+    }
+    const mergedConfig = updates.config ? { ...(int.config || {}), ...updates.config } : int.config;
+    Object.assign(int, updates, { config: mergedConfig, lastSyncAt: new Date().toISOString() });
 
     if (isMongoConnected()) {
       try {
-        await getIntegrationsCollection()?.updateOne({ id }, { $set: int });
+        const filter: Record<string, any> = normalizedOrgId
+          ? { id, $or: [{ organizationId: normalizedOrgId }, { organization_id: normalizedOrgId }] }
+          : { id };
+        await getIntegrationsCollection()?.updateOne(filter, { $set: int });
       } catch (err) {
         console.warn('[DB/Mongo] updateIntegration error:', (err as Error).message);
       }

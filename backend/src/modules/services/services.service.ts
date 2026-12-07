@@ -11,8 +11,8 @@ export class ServicesService {
     return ServicesRepository.list(orgId, filters);
   }
 
-  public static async getServiceById(id: string): Promise<ServiceRecord> {
-    const service = await ServicesRepository.findById(id);
+  public static async getServiceById(id: string, orgId?: string): Promise<ServiceRecord> {
+    const service = await ServicesRepository.findById(id, orgId);
     if (!service) {
       throw AppError.notFound(`Service ${id} in catalog`);
     }
@@ -20,29 +20,36 @@ export class ServicesService {
   }
 
   public static async syncServices(orgId: string) {
-    // Live Kubernetes cluster discovery is not implemented; synchronize only registered catalog services.
+    // Live Kubernetes cluster discovery is not configured; synchronize telemetry only for registered services when Prometheus is available.
     const registeredServices = await ServicesRepository.list(orgId);
 
     let syncedCount = 0;
+    let livePrometheusCount = 0;
+
     for (const service of registeredServices) {
-      const telemetry = await prometheusClient.getTelemetry(service.id);
-      let health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL' = 'HEALTHY';
-      if (telemetry.errorRate >= 5.0 || telemetry.p95Latency >= 1000) {
-        health = 'CRITICAL';
-      } else if (telemetry.errorRate >= 2.0 || telemetry.p95Latency >= 500) {
-        health = 'DEGRADED';
-      } else if (telemetry.errorRate >= 1.0 || telemetry.p95Latency >= 300) {
-        health = 'WARNING';
+      const resolved = await prometheusClient.resolveTelemetry(orgId, service.id, service.name);
+      if (resolved.configured && resolved.telemetry) {
+        const telemetry = resolved.telemetry;
+        let health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL' = 'HEALTHY';
+        if (telemetry.errorRate >= 5.0 || telemetry.p95Latency >= 1000) {
+          health = 'CRITICAL';
+        } else if (telemetry.errorRate >= 2.0 || telemetry.p95Latency >= 500) {
+          health = 'DEGRADED';
+        } else if (telemetry.errorRate >= 1.0 || telemetry.p95Latency >= 300) {
+          health = 'WARNING';
+        }
+
+        service.health = health;
+        service.telemetry.errorRate = telemetry.errorRate;
+        service.telemetry.p95Latency = telemetry.p95Latency;
+        service.telemetry.cpuPercentage = telemetry.cpuUtilization;
+        service.telemetry.memoryPercentage = telemetry.memoryUtilization;
+        await ServicesRepository.upsert(service);
+        syncedCount++;
+        if (resolved.source === 'LIVE_VERIFIED') {
+          livePrometheusCount++;
+        }
       }
-
-      service.health = health;
-      service.telemetry.errorRate = telemetry.errorRate;
-      service.telemetry.p95Latency = telemetry.p95Latency;
-      service.telemetry.cpuPercentage = telemetry.cpuUtilization;
-      service.telemetry.memoryPercentage = telemetry.memoryUtilization;
-
-      await ServicesRepository.upsert(service);
-      syncedCount++;
     }
 
     const allServices = await ServicesRepository.list(orgId);
@@ -53,8 +60,8 @@ export class ServicesService {
       totalServices: allServices.length,
       discoveryMode: 'UNAVAILABLE_SIMULATED',
       discoveryMessage:
-        'Kubernetes cluster discovery is not configured; telemetry synchronized for existing registered services only.',
-      telemetrySource: 'SIMULATED_BASELINE',
+        'Kubernetes cluster discovery is not configured; no fictional services were generated.',
+      telemetrySource: livePrometheusCount > 0 ? 'LIVE_PROMETHEUS' : 'UNAVAILABLE_UNCONFIGURED',
     };
   }
 }

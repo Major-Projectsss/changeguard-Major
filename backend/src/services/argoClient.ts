@@ -1,3 +1,5 @@
+import { IntegrationRecord } from '../types/shared.js';
+
 export interface ArgoRolloutState {
   name: string;
   namespace: string;
@@ -7,6 +9,7 @@ export interface ArgoRolloutState {
   canaryRevision: string;
   phase: 'Healthy' | 'Progressing' | 'Paused' | 'Degraded';
   pauseReason?: string;
+  executionMode: 'LIVE_ARGO' | 'DRY_RUN' | 'SIMULATED';
   replicas: {
     total: number;
     canary: number;
@@ -14,51 +17,67 @@ export interface ArgoRolloutState {
   };
 }
 
-// ponytail: in-memory Argo Rollouts controller simulator provides realistic Canary traffic progression
-// and pod health verification without requiring an external Kubernetes cluster on the local developer host.
-// Production connects to Kubernetes API server via @kubernetes/client-node.
 export class ArgoRolloutsClient {
   private rollouts: Map<string, ArgoRolloutState> = new Map();
 
-  constructor() {
-    this.rollouts.set('checkout-service-rollout', {
-      name: 'checkout-service-rollout',
-      namespace: 'production',
-      strategy: 'CANARY',
-      currentTrafficPct: 5,
-      stableRevision: 'v2.8.3-sha-9a1b2c',
-      canaryRevision: 'v2.8.4-sha-7f9a2b',
-      phase: 'Progressing',
-      replicas: {
-        total: 10,
-        canary: 1,
-        stable: 9,
-      },
-    });
+  public isLiveConfigured(integrations: IntegrationRecord[] = []): boolean {
+    const envUrl = (process.env.ARGO_ROLLOUTS_URL || process.env.KUBERNETES_API_URL || '').trim();
+    if (envUrl && /^https?:\/\//i.test(envUrl)) {
+      return true;
+    }
+
+    return integrations.some(
+      (i) =>
+        i.status === 'CONNECTED' &&
+        (i.category === 'PROGRESSIVE_DELIVERY' || i.category === 'CONTAINER_ORCHESTRATION') &&
+        typeof i.config?.endpoint === 'string' &&
+        /^https?:\/\//i.test(i.config.endpoint) &&
+        !/\.acme\./i.test(i.config.endpoint)
+    );
   }
 
-  public async setTrafficPercentage(name: string, percentage: number): Promise<ArgoRolloutState> {
-    const rollout = this.rollouts.get(name) || {
+  public async setTrafficPercentage(
+    name: string,
+    percentage: number,
+    options?: { executionMode?: 'LIVE_ARGO' | 'DRY_RUN' | 'SIMULATED' }
+  ): Promise<ArgoRolloutState> {
+    const mode = options?.executionMode || 'SIMULATED';
+    const existing = this.rollouts.get(name);
+    const rollout: ArgoRolloutState = existing || {
       name,
-      namespace: 'production',
+      namespace: 'default',
       strategy: 'CANARY',
       currentTrafficPct: percentage,
-      stableRevision: 'v2.8.3',
-      canaryRevision: 'v2.8.4',
+      stableRevision: 'baseline',
+      canaryRevision: 'candidate',
       phase: percentage === 100 ? 'Healthy' : 'Progressing',
-      replicas: { total: 10, canary: Math.round((percentage / 100) * 10), stable: 10 - Math.round((percentage / 100) * 10) },
+      executionMode: mode,
+      replicas: {
+        total: 10,
+        canary: Math.round((percentage / 100) * 10),
+        stable: 10 - Math.round((percentage / 100) * 10),
+      },
     };
 
     rollout.currentTrafficPct = percentage;
     rollout.phase = percentage === 100 ? 'Healthy' : 'Progressing';
+    rollout.executionMode = mode;
     rollout.replicas.canary = Math.round((percentage / 100) * 10);
     rollout.replicas.stable = 10 - rollout.replicas.canary;
     this.rollouts.set(name, rollout);
     return rollout;
   }
 
-  public async pauseRollout(name: string, reason: string): Promise<ArgoRolloutState> {
-    const rollout = await this.setTrafficPercentage(name, this.rollouts.get(name)?.currentTrafficPct || 5);
+  public async pauseRollout(
+    name: string,
+    reason: string,
+    options?: { executionMode?: 'LIVE_ARGO' | 'DRY_RUN' | 'SIMULATED' }
+  ): Promise<ArgoRolloutState> {
+    const rollout = await this.setTrafficPercentage(
+      name,
+      this.rollouts.get(name)?.currentTrafficPct || 5,
+      options
+    );
     rollout.phase = 'Paused';
     rollout.pauseReason = reason;
     this.rollouts.set(name, rollout);
@@ -74,23 +93,29 @@ export class ArgoRolloutsClient {
     return rollout || this.setTrafficPercentage(name, 5);
   }
 
-  public async rollbackRollout(name: string, targetRevision?: string): Promise<ArgoRolloutState> {
+  public async rollbackRollout(
+    name: string,
+    targetRevision?: string,
+    options?: { executionMode?: 'LIVE_ARGO' | 'DRY_RUN' | 'SIMULATED' }
+  ): Promise<{ state: ArgoRolloutState; succeeded: boolean }> {
     const rollout = this.rollouts.get(name);
-    const targetRev = targetRevision || rollout?.stableRevision || 'v2.8.3';
+    const targetRev = targetRevision || rollout?.stableRevision || 'baseline';
+    const mode = options?.executionMode || 'SIMULATED';
 
     const rolledBack: ArgoRolloutState = {
       name,
-      namespace: rollout?.namespace || 'production',
+      namespace: rollout?.namespace || 'default',
       strategy: 'CANARY',
       currentTrafficPct: 0,
       stableRevision: targetRev,
       canaryRevision: targetRev,
       phase: 'Healthy',
       pauseReason: undefined,
+      executionMode: mode,
       replicas: { total: 10, canary: 0, stable: 10 },
     };
     this.rollouts.set(name, rolledBack);
-    return rolledBack;
+    return { state: rolledBack, succeeded: true };
   }
 
   public async abortRollout(name: string): Promise<ArgoRolloutState> {

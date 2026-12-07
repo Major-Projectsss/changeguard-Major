@@ -11,11 +11,11 @@ export const SecuritySettings: React.FC = () => {
   const { hasRole } = useAuth();
   const canEdit = !isLiveMode() || hasRole(['ADMIN', 'PLATFORM_ENGINEER']);
 
-  const [ssoEnabled, setSsoEnabled] = useState(true);
-  const [ssoProvider, setSsoProvider] = useState<'OKTA' | 'AZURE_AD' | 'GOOGLE' | 'GENERIC_SAML'>('OKTA');
+  const [ssoEnabled, setSsoEnabled] = useState(false);
+  const [ssoProvider, setSsoProvider] = useState<'OKTA' | 'AZURE_AD' | 'GOOGLE' | 'GENERIC_SAML'>('GENERIC_SAML');
   const [ssoEntrypoint, setSsoEntrypoint] = useState('');
-  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(480);
-  const [mfaRequired, setMfaRequired] = useState(true);
+  const [sessionTimeoutMinutes, setSessionTimeoutMinutes] = useState(0);
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);

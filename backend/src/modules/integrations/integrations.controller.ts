@@ -24,7 +24,10 @@ export class IntegrationsController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const result = await IntegrationsService.testIntegration(request.params.id);
+    const result = await IntegrationsService.testIntegration(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: result });
   }
 }

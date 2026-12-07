@@ -3,12 +3,13 @@ import { db } from '../db/index.js';
 import { AuditEvent, AuditActionType } from '../types/shared.js';
 
 export type AuditActorType = 'USER' | 'SYSTEM' | 'POLICY_ENGINE' | 'AI_AGENT';
-export type AuditResourceType = 'SERVICE' | 'DEPLOYMENT' | 'CHANGE' | 'POLICY' | 'INTEGRATION' | 'USER' | 'SETTING';
+export type AuditResourceType = 'SERVICE' | 'DEPLOYMENT' | 'CHANGE' | 'POLICY' | 'INTEGRATION' | 'USER' | 'SETTING' | 'WEBHOOK';
 export type AuditResult = 'SUCCESS' | 'WARNING' | 'FAILED';
 export type AuditSource = 'WEB_CONSOLE' | 'POLICY_ENGINE' | 'GITHUB_WEBHOOK' | 'ARGO_CONTROLLER' | 'SIMULATION_CONTROLLER';
 
 export interface AuditEventInput {
   organizationId: string;
+  correlationId?: string;
   actor: {
     id?: string;
     name: string;
@@ -42,6 +43,7 @@ export class AuditWriter {
     const stored: AuditEvent = {
       id,
       organizationId: event.organizationId.trim(),
+      ...(event.correlationId ? { correlationId: event.correlationId } : {}),
       timestamp: now.toISOString(),
       timeFormatted,
       actor: event.actor,

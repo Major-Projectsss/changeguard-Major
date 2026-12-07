@@ -9,8 +9,8 @@ export class DeploymentsRepository {
     return db.listDeployments(orgId, filters);
   }
 
-  public static async findById(id: string): Promise<Deployment | null> {
-    return db.getDeploymentById(id);
+  public static async findById(id: string, orgId?: string): Promise<Deployment | null> {
+    return db.getDeploymentById(id, orgId);
   }
 
   public static async create(
@@ -22,8 +22,9 @@ export class DeploymentsRepository {
   public static async updateState(
     id: string,
     newStatus: DeploymentStatus,
-    updates?: Partial<Deployment> & { expectedStatus?: DeploymentStatus }
+    updates?: Partial<Deployment> & { expectedStatus?: DeploymentStatus },
+    orgId?: string
   ): Promise<Deployment> {
-    return db.updateDeploymentState(id, newStatus, updates);
+    return db.updateDeploymentState(id, newStatus, updates, orgId);
   }
 }

@@ -13,6 +13,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useChange } from '../../hooks/useChanges';
+import { useDeployments } from '../../hooks/useDeployments';
+import { useBackendReadiness } from '../../hooks/useBackendReadiness';
 import { useAuth } from '../../context/AuthContext';
 import { RiskBadge } from '../../components/common/RiskBadge';
 import { StatusBadge } from '../../components/common/StatusBadge';
@@ -32,9 +34,17 @@ export const ChangeDetailPage: React.FC = () => {
   const navigate = useNavigate();
   const { user, hasRole } = useAuth();
   const { change, loading, error, approvePolicy, rejectPolicy, refetch } = useChange(id || '');
+  const { deployments } = useDeployments();
+  const { ready, isMongoConnected } = useBackendReadiness();
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const isLive = isLiveMode();
+
+  const matchingDeployment = change
+    ? deployments.find(
+        d => d.changeId === change.id || d.changeId === `pr-${change.number}` || d.changeId === String(change.number)
+      )
+    : undefined;
   // Backend RBAC for approve/reject: ADMIN, PLATFORM_ENGINEER, APPROVER
   const canApprove = !isLive || hasRole(['ADMIN', 'PLATFORM_ENGINEER', 'APPROVER']);
   const permissionNotice = !canApprove
@@ -136,13 +146,13 @@ export const ChangeDetailPage: React.FC = () => {
         </Link>
 
         {change.status === 'APPROVED' && (
-          <Link to="/deployments/dep-checkout-284">
+          <Link to={matchingDeployment ? `/deployments/${matchingDeployment.id}` : '/deployments'}>
             <Button
               variant="primary"
               size="sm"
               icon={<Rocket size={14} />}
             >
-              Open Deployment Control Room
+              {matchingDeployment ? 'Open Deployment Control Room' : 'View Deployments'}
             </Button>
           </Link>
         )}
@@ -174,9 +184,15 @@ export const ChangeDetailPage: React.FC = () => {
               </span>
               <RiskBadge level={change.risk.level} score={change.risk.score} showScore size="sm" />
               <StatusBadge status={change.status} size="sm" />
-              {isLive && (
-                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded">
-                  MongoDB Connected
+              {isLive && ready && (
+                <span
+                  className={
+                    isMongoConnected
+                      ? 'text-[10px] font-mono font-semibold px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded'
+                      : 'text-[10px] font-mono font-semibold px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200 rounded'
+                  }
+                >
+                  {isMongoConnected ? 'MongoDB Connected' : 'Memory Fallback Active'}
                 </span>
               )}
             </div>
@@ -205,6 +221,19 @@ export const ChangeDetailPage: React.FC = () => {
                 <Clock size={13} className="text-slate-400" />
                 <span>Created {change.createdAt}</span>
               </span>
+              {change.externalUrl && (
+                <>
+                  <span>•</span>
+                  <a
+                    href={change.externalUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-brand-600 hover:underline font-semibold"
+                  >
+                    View on GitHub →
+                  </a>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -242,6 +271,47 @@ export const ChangeDetailPage: React.FC = () => {
 
         {/* Right Col (5 cols) */}
         <div className="lg:col-span-5 space-y-6">
+          {/* Persisted Policy Engine Decision Card */}
+          {change.policyEvaluation && (
+            <div className="bg-white border border-slate-200/80 rounded-card p-5 shadow-card space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-900 font-mono">
+                  Policy Engine Evaluation
+                </span>
+                <span
+                  className={
+                    change.policyEvaluation.decision === 'BLOCK'
+                      ? 'px-2 py-0.5 text-[11px] font-mono font-bold rounded border bg-rose-50 text-rose-700 border-rose-200'
+                      : change.policyEvaluation.decision === 'PAUSE'
+                        ? 'px-2 py-0.5 text-[11px] font-mono font-bold rounded border bg-amber-50 text-amber-800 border-amber-200'
+                        : 'px-2 py-0.5 text-[11px] font-mono font-bold rounded border bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }
+                >
+                  {change.policyEvaluation.decision}
+                </span>
+              </div>
+              <p className="text-xs text-slate-700 leading-relaxed">{change.policyEvaluation.reason}</p>
+              <div className="space-y-1.5">
+                {change.policyEvaluation.policyEvaluations.map(ev => (
+                  <div
+                    key={`${ev.policyId}-${ev.policyVersion}`}
+                    className="p-2.5 bg-slate-50 border border-slate-200 rounded text-[11px] space-y-1"
+                  >
+                    <div className="flex items-center justify-between font-mono">
+                      <span className="font-semibold text-slate-800">
+                        {ev.policyName} (v{ev.policyVersion})
+                      </span>
+                      <span className="text-slate-500">
+                        {ev.enforcementMode} · {ev.decision}
+                      </span>
+                    </div>
+                    <p className="text-slate-600">{ev.reason}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Recommended Release Policy */}
           <ReleasePolicyCard
             policy={change.policyRecommendation}
@@ -275,7 +345,14 @@ export const ChangeDetailPage: React.FC = () => {
             {change.filesChangedCount} files changed ({change.additions} additions, {change.deletions} deletions)
           </span>
         </div>
-        <DiffViewer diffs={change.diffs} />
+        <DiffViewer
+          diffs={change.diffs}
+          commitHash={change.commitHash}
+          environment={change.environment}
+          dependencyChain={change.impact.dependencyChain}
+          affectedServices={change.impact.affectedServices.map(s => s.name)}
+          identifiedRisks={change.analysis.identifiedRisks}
+        />
       </div>
     </div>
   );

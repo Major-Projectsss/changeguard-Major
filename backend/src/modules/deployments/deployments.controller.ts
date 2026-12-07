@@ -23,7 +23,10 @@ export class DeploymentsController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const deployment = await DeploymentsService.getDeploymentById(request.params.id);
+    const deployment = await DeploymentsService.getDeploymentById(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: deployment });
   }
 
@@ -69,7 +72,10 @@ export class DeploymentsController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const aborted = await DeploymentsService.abortDeployment(request.params.id);
+    const aborted = await DeploymentsService.abortDeployment(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: aborted });
   }
 
@@ -77,7 +83,10 @@ export class DeploymentsController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const result = await DeploymentsService.getVerification(request.params.id);
+    const result = await DeploymentsService.getVerification(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: result });
   }
 
@@ -93,7 +102,10 @@ export class DeploymentsController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const result = await DeploymentsService.simulateRecovery(request.params.id);
+    const result = await DeploymentsService.simulateRecovery(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: result });
   }
 
@@ -101,7 +113,10 @@ export class DeploymentsController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const result = await DeploymentsService.simulateStale(request.params.id);
+    const result = await DeploymentsService.simulateStale(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: result });
   }
 }

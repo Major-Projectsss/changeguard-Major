@@ -18,7 +18,10 @@ export class ServicesController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const service = await ServicesService.getServiceById(request.params.id);
+    const service = await ServicesService.getServiceById(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: service });
   }
 

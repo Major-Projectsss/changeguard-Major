@@ -45,6 +45,13 @@ export const config = {
   mongodbConnectTimeoutMs: parsePositiveInt(process.env.MONGODB_CONNECT_TIMEOUT_MS, 10000),
   mongodbMaxPoolSize: parsePositiveInt(process.env.MONGODB_MAX_POOL_SIZE, 20),
   corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  frontendUrl: (process.env.FRONTEND_URL || process.env.CORS_ORIGIN || 'http://localhost:5173').replace(/\/+$/, ''),
   rateLimitMax: parsePositiveInt(process.env.RATE_LIMIT_MAX, 100),
   rateLimitWindowMs: parsePositiveInt(process.env.RATE_LIMIT_WINDOW_MS, 60000),
+  githubAppId: (process.env.GITHUB_APP_ID || '').trim(),
+  githubInstallationId: (process.env.GITHUB_INSTALLATION_ID || '').trim(),
+  githubWebhookSecret: process.env.GITHUB_WEBHOOK_SECRET || '',
+  githubAppPrivateKey: process.env.GITHUB_APP_PRIVATE_KEY || '',
+  githubAppPrivateKeyPath: (process.env.GITHUB_APP_PRIVATE_KEY_PATH || '').trim(),
+  githubApiBaseUrl: (process.env.GITHUB_API_BASE_URL || 'https://api.github.com').replace(/\/+$/, ''),
 };

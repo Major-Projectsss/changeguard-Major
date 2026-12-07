@@ -1,13 +1,110 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Bell, Check, ExternalLink, AlertTriangle, AlertOctagon, CheckCircle2, Info } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useSimulation, AppNotification } from '../../context/SimulationContext';
+import { useChanges } from '../../hooks/useChanges';
+import { useDeployments } from '../../hooks/useDeployments';
+import { useIncidents } from '../../hooks/useIncidents';
+import { isLiveMode } from '../../utils/dataSource';
 import { cn } from '../../utils/cn';
 
 export const NotificationCenter: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
-  const { notifications, markNotificationAsRead, clearAllNotifications } = useSimulation();
+  const [live, setLive] = useState(isLiveMode());
+  const [readLiveIds, setReadLiveIds] = useState<Set<string>>(new Set());
+  const {
+    notifications: demoNotifications,
+    markNotificationAsRead: markDemoRead,
+    clearAllNotifications: clearAllDemo,
+  } = useSimulation();
+  const { changes } = useChanges();
+  const { deployments } = useDeployments();
+  const { incidents } = useIncidents();
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncMode = () => setLive(isLiveMode());
+    window.addEventListener('cg:data-source-change', syncMode);
+    return () => window.removeEventListener('cg:data-source-change', syncMode);
+  }, []);
+
+  const liveNotifications = useMemo<AppNotification[]>(() => {
+    if (!live) return [];
+
+    const items: AppNotification[] = [];
+
+    for (const inc of incidents) {
+      if (inc.status === 'TRIGGERED' || inc.status === 'INVESTIGATING') {
+        const id = `live-inc-${inc.id}`;
+        items.push({
+          id,
+          title: `${inc.severity} INCIDENT ${inc.status}`,
+          message: `${inc.code}: ${inc.title}`,
+          type: 'DANGER',
+          timestamp: inc.startedAt || 'Active',
+          read: readLiveIds.has(id),
+          link: `/incidents/${inc.id}`,
+          actionText: 'Inspect Incident',
+        });
+      }
+    }
+
+    for (const dep of deployments) {
+      if (dep.status === 'PAUSED' || dep.status === 'ROLLED_BACK') {
+        const id = `live-dep-${dep.id}`;
+        items.push({
+          id,
+          title: dep.status === 'ROLLED_BACK' ? 'DEPLOYMENT ROLLED BACK' : 'ROLLOUT PAUSED',
+          message: `${dep.serviceName} (${dep.version}) is ${dep.status.toLowerCase().replace('_', ' ')} at ${dep.currentTrafficPercentage}% traffic.`,
+          type: dep.status === 'ROLLED_BACK' ? 'DANGER' : 'WARNING',
+          timestamp: dep.startedAt || 'Recent',
+          read: readLiveIds.has(id),
+          link: `/deployments/${dep.id}`,
+          actionText: 'Open Control Room',
+        });
+      }
+    }
+
+    for (const chg of changes) {
+      if (
+        (chg.risk.level === 'HIGH' || chg.risk.level === 'CRITICAL') &&
+        chg.status !== 'DEPLOYED' &&
+        chg.status !== 'REJECTED'
+      ) {
+        const id = `live-chg-${chg.id}`;
+        items.push({
+          id,
+          title: `${chg.risk.level} RISK CHANGE`,
+          message: `PR #${chg.number} (${chg.title}) scored ${chg.risk.score}/100.`,
+          type: 'WARNING',
+          timestamp: chg.createdAt || 'Pending',
+          read: readLiveIds.has(id),
+          link: `/changes/${chg.id}`,
+          actionText: 'Review Change',
+        });
+      }
+    }
+
+    return items.slice(0, 15);
+  }, [live, incidents, deployments, changes, readLiveIds]);
+
+  const notifications = live ? liveNotifications : demoNotifications;
+
+  const markNotificationAsRead = (id: string) => {
+    if (live) {
+      setReadLiveIds(prev => new Set(prev).add(id));
+    } else {
+      markDemoRead(id);
+    }
+  };
+
+  const clearAllNotifications = () => {
+    if (live) {
+      setReadLiveIds(new Set(liveNotifications.map(n => n.id)));
+    } else {
+      clearAllDemo();
+    }
+  };
 
   const unreadCount = notifications.filter(n => !n.read).length;
 

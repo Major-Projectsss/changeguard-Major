@@ -1,97 +1,128 @@
 import crypto from 'node:crypto';
-import { db } from '../../db/index.js';
+import { db, DbChange } from '../../db/index.js';
 import {
   getServicesCollection,
   isMongoConnected,
 } from '../../db/mongo.js';
 import { AppError } from '../../errors/AppError.js';
+import { AuditWriter } from '../../services/auditWriter.js';
+import {
+  GitHubAppClient,
+  GitHubChangedFile,
+  GitHubPullRequestContext,
+  githubAppClient,
+  parseGitHubPatchToDiffFile,
+} from '../../services/githubAppClient.js';
+import { PolicyEngine } from '../../services/policyEngine.js';
 import { RiskScoringEngine } from '../../services/riskScorer.js';
-import { WebhookResponse } from './webhook.types.js';
+import { RegisterGitHubRepoBody, WebhookResponse } from './webhook.types.js';
 
-const seenDeliveryIds = new Set<string>();
-
-interface ValidatedPrFile {
-  filename: string;
-  additions: number;
-  deletions: number;
-  patch?: string;
+export interface ResolvedRepoMapping {
+  organizationId: string;
+  installationId?: string;
+  serviceId?: string;
+  environment?: 'PRODUCTION' | 'STAGING' | 'DEVELOPMENT';
 }
 
 export class WebhookService {
-  public static verifySignature(rawPayload: string, signature: string, secret: string) {
-    if (!signature) return;
-    const hmac = crypto.createHmac('sha256', secret);
-    const digest = `sha256=${hmac.update(rawPayload).digest('hex')}`;
-
-    const sigBuffer = Buffer.from(signature);
-    const digestBuffer = Buffer.from(digest);
-    if (sigBuffer.length !== digestBuffer.length || !crypto.timingSafeEqual(sigBuffer, digestBuffer)) {
-      throw new AppError(401, 'INVALID_WEBHOOK_SIGNATURE', 'HMAC-SHA256 signature verification failed');
-    }
-  }
-
-  public static isDuplicateDelivery(deliveryId?: string): boolean {
-    if (!deliveryId) return false;
-    if (seenDeliveryIds.has(deliveryId)) return true;
-    seenDeliveryIds.add(deliveryId);
-    return false;
-  }
-
-  private static validateFiles(rawFiles: unknown): ValidatedPrFile[] {
-    if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
-      throw AppError.badRequest(
-        'Changed files array is required in pull request payload; GitHub changed-file retrieval is not configured without explicit file metadata'
+  public static verifySignature(
+    rawPayload: Buffer | string,
+    signature: string,
+    secret: string
+  ): void {
+    if (!secret) {
+      throw new AppError(
+        500,
+        'WEBHOOK_SECRET_NOT_CONFIGURED',
+        'GITHUB_WEBHOOK_SECRET is not configured'
       );
     }
 
-    return rawFiles.map((file, index) => {
-      if (!file || typeof file !== 'object') {
-        throw AppError.badRequest(`Invalid file entry at index ${index}`);
-      }
-      const f = file as Record<string, unknown>;
-      if (typeof f.filename !== 'string' || !f.filename.trim()) {
-        throw AppError.badRequest(`Missing filename for changed file at index ${index}`);
-      }
-      if (typeof f.additions !== 'number' || !Number.isFinite(f.additions) || f.additions < 0) {
-        throw AppError.badRequest(`Invalid additions count for file '${f.filename}'`);
-      }
-      if (typeof f.deletions !== 'number' || !Number.isFinite(f.deletions) || f.deletions < 0) {
-        throw AppError.badRequest(`Invalid deletions count for file '${f.filename}'`);
-      }
+    if (!signature || !signature.trim()) {
+      throw new AppError(
+        401,
+        'MISSING_WEBHOOK_SIGNATURE',
+        'Missing X-Hub-Signature-256 webhook signature header'
+      );
+    }
 
-      return {
-        filename: f.filename.trim(),
-        additions: f.additions,
-        deletions: f.deletions,
-        ...(typeof f.patch === 'string' ? { patch: f.patch } : {}),
-      };
+    const payloadBuffer = Buffer.isBuffer(rawPayload)
+      ? rawPayload
+      : Buffer.from(rawPayload, 'utf8');
+
+    const hmac = crypto.createHmac('sha256', secret);
+    const expectedDigest = `sha256=${hmac.update(payloadBuffer).digest('hex')}`;
+
+    const sigBuffer = Buffer.from(signature.trim(), 'utf8');
+    const expectedBuffer = Buffer.from(expectedDigest, 'utf8');
+
+    if (
+      sigBuffer.length !== expectedBuffer.length ||
+      !crypto.timingSafeEqual(sigBuffer, expectedBuffer)
+    ) {
+      throw new AppError(
+        401,
+        'INVALID_WEBHOOK_SIGNATURE',
+        'HMAC-SHA256 signature verification failed'
+      );
+    }
+  }
+
+  public static async acquireDelivery(params: {
+    deliveryId: string;
+    event: string;
+    action: string;
+    repository: string;
+    prNumber?: number;
+  }): Promise<boolean> {
+    if (!params.deliveryId) return true;
+
+    const result = await db.tryAcquireWebhookDelivery({
+      deliveryId: params.deliveryId,
+      event: params.event,
+      action: params.action,
+      repository: params.repository,
+      prNumber: params.prNumber,
+      status: 'RECEIVED',
+      receivedAt: new Date().toISOString(),
     });
+
+    return result.acquired;
   }
 
   private static extractExplicitOrgId(record: unknown): string | null {
     if (!record || typeof record !== 'object') return null;
-    const obj = record as Record<string, unknown>;
-    const config = obj.config && typeof obj.config === 'object'
-      ? (obj.config as Record<string, unknown>)
-      : undefined;
-
+    const obj = record as Record<string, any>;
     const candidate =
       obj.organization_id ??
       obj.organizationId ??
-      config?.organization_id ??
-      config?.organizationId;
-
+      obj.config?.organization_id ??
+      obj.config?.organizationId;
     if (typeof candidate === 'string' && candidate.trim()) {
       return candidate.trim();
     }
     return null;
   }
 
-  private static async resolveOrganizationForRepository(repoName: string): Promise<string> {
+  public static async tryResolveOrganizationForRepository(
+    repoName: string
+  ): Promise<ResolvedRepoMapping | null> {
+    if (!repoName || !repoName.trim()) return null;
     const normalizedRepo = repoName.trim().toLowerCase();
     const escapedRepo = normalizedRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    // 1. Check registered services (MongoDB first, then in-memory store) for an explicit repository -> organization_id mapping
+    // 1. Check dedicated github_repositories mappings in MongoDB / memory
+    const repoMapping = await db.findGitHubRepositoryMapping(normalizedRepo);
+    if (repoMapping && repoMapping.organizationId) {
+      return {
+        organizationId: repoMapping.organizationId,
+        installationId: repoMapping.installationId,
+        serviceId: repoMapping.serviceId,
+        environment: repoMapping.environment,
+      };
+    }
+
+    // 2. Check registered services (MongoDB first, then in-memory store)
     if (isMongoConnected()) {
       const servicesCol = getServicesCollection();
       if (servicesCol) {
@@ -100,7 +131,11 @@ export class WebhookService {
         });
         const serviceOrgId = this.extractExplicitOrgId(matchedService);
         if (serviceOrgId) {
-          return serviceOrgId;
+          return {
+            organizationId: serviceOrgId,
+            serviceId: (matchedService as any).id,
+            environment: (matchedService as any).environment,
+          };
         }
       }
     }
@@ -110,14 +145,17 @@ export class WebhookService {
     );
     const inMemoryServiceOrgId = this.extractExplicitOrgId(inMemoryService);
     if (inMemoryServiceOrgId) {
-      return inMemoryServiceOrgId;
+      return {
+        organizationId: inMemoryServiceOrgId,
+        serviceId: inMemoryService?.id,
+        environment: inMemoryService?.environment,
+      };
     }
 
-    // 2. Check CONNECTED integrations for a matching repository AND an explicit organization ID
-    const integrations = await db.listIntegrations('');
+    // 3. Check CONNECTED integrations for an explicit repository & organization mapping
+    const integrations = await db.listConnectedIntegrationsAllOrgs();
     for (const integration of integrations) {
       if (integration.status !== 'CONNECTED') continue;
-
       const cfgRepo = integration.config?.repository;
       const cfgRepos = integration.config?.repositories;
       const matchesSingleRepo =
@@ -131,22 +169,90 @@ export class WebhookService {
       if (matchesSingleRepo || matchesRepoList) {
         const integrationOrgId = this.extractExplicitOrgId(integration);
         if (integrationOrgId) {
-          return integrationOrgId;
+          return {
+            organizationId: integrationOrgId,
+            installationId: integration.config?.installationId
+              ? String(integration.config.installationId)
+              : undefined,
+          };
         }
       }
     }
 
-    throw AppError.badRequest(
-      `No explicit organization mapping configured for repository '${repoName}'. Configure a registered service or connected integration with an explicit organization ID before sending webhooks.`
-    );
+    return null;
+  }
+
+  public static async resolveOrganizationForRepository(
+    repoName: string
+  ): Promise<ResolvedRepoMapping> {
+    const resolved = await this.tryResolveOrganizationForRepository(repoName);
+    if (!resolved) {
+      throw AppError.badRequest(
+        `No explicit organization mapping configured for repository '${repoName}'. Map the repository under GitHub Repositories or Connected Integrations before sending webhooks.`
+      );
+    }
+    return resolved;
+  }
+
+  public static async recordRejectedWebhookAudit(params: {
+    deliveryId?: string;
+    event: string;
+    repoName: string;
+    reason: string;
+  }): Promise<void> {
+    try {
+      const resolved = params.repoName
+        ? await this.tryResolveOrganizationForRepository(params.repoName)
+        : null;
+      if (!resolved?.organizationId) {
+        return;
+      }
+
+      if (params.deliveryId) {
+        await db.updateWebhookDelivery(params.deliveryId, {
+          status: 'REJECTED',
+          organizationId: resolved.organizationId,
+          error: params.reason,
+          processedAt: new Date().toISOString(),
+        });
+      }
+
+      await AuditWriter.record({
+        organizationId: resolved.organizationId,
+        correlationId: params.deliveryId,
+        actor: { name: 'GitHub Webhook Gateway', type: 'SYSTEM' },
+        action: 'WEBHOOK_REJECTED',
+        actionTitle: `Rejected GitHub ${params.event} webhook`,
+        resource: {
+          type: 'WEBHOOK',
+          id: params.deliveryId || 'unsigned-webhook',
+          name: params.repoName || 'unknown-repository',
+        },
+        result: 'FAILED',
+        source: 'GITHUB_WEBHOOK',
+        details: params.reason,
+      });
+    } catch {
+      // Never mask original 401 error if audit write fails
+    }
   }
 
   public static async processGithubWebhook(
     event: string,
-    payload: Record<string, any>
+    payload: Record<string, any>,
+    deliveryId?: string,
+    clientOverride?: GitHubAppClient
   ): Promise<WebhookResponse> {
+    const client = clientOverride || githubAppClient;
+
     if (event !== 'pull_request') {
-      return { status: 'unhandled_event', event };
+      if (deliveryId) {
+        await db.updateWebhookDelivery(deliveryId, {
+          status: 'IGNORED',
+          processedAt: new Date().toISOString(),
+        });
+      }
+      return { status: 'unhandled_event', event, deliveryId };
     }
 
     if (!payload || typeof payload !== 'object') {
@@ -154,124 +260,573 @@ export class WebhookService {
     }
 
     const pr = payload.pull_request || payload;
-    const action = payload.action || 'opened';
+    const action = String(payload.action || 'opened').trim();
 
-    if (['closed', 'locked'].includes(action)) {
-      return { status: 'ignored', action };
-    }
-
-    // 1. Validate Repository Name
-    const rawRepoName = payload.repository?.full_name ?? pr.head?.repo?.full_name ?? pr.base?.repo?.full_name;
+    const rawRepoName =
+      payload.repository?.full_name ?? pr.head?.repo?.full_name ?? pr.base?.repo?.full_name;
     if (typeof rawRepoName !== 'string' || !rawRepoName.trim()) {
+      if (deliveryId) {
+        await db.updateWebhookDelivery(deliveryId, {
+          status: 'FAILED',
+          error: 'Repository full_name is required in pull request payload',
+          processedAt: new Date().toISOString(),
+        });
+      }
       throw AppError.badRequest('Repository full_name is required in pull request payload');
     }
     const repoName = rawRepoName.trim();
 
-    // 2. Validate PR Number
     const prNumber = pr.number;
     if (typeof prNumber !== 'number' || !Number.isInteger(prNumber) || prNumber <= 0) {
+      if (deliveryId) {
+        await db.updateWebhookDelivery(deliveryId, {
+          status: 'FAILED',
+          error: 'Valid positive integer pull request number is required',
+          processedAt: new Date().toISOString(),
+        });
+      }
       throw AppError.badRequest('Valid positive integer pull request number is required');
     }
 
-    // 3. Validate PR Title
-    if (typeof pr.title !== 'string' || !pr.title.trim()) {
-      throw AppError.badRequest('Pull request title is required');
-    }
-    const title = pr.title.trim();
-
-    // 4. Validate Author
-    const authorLogin = pr.user?.login;
-    if (typeof authorLogin !== 'string' || !authorLogin.trim()) {
-      throw AppError.badRequest('Pull request author (user.login) is required');
-    }
-    const username = authorLogin.trim();
-    const authorName =
-      typeof pr.user?.name === 'string' && pr.user.name.trim() ? pr.user.name.trim() : username;
-
-    // 5. Validate Source and Target Branches
-    const sourceBranch = pr.head?.ref;
-    const targetBranch = pr.base?.ref;
-    if (typeof sourceBranch !== 'string' || !sourceBranch.trim()) {
-      throw AppError.badRequest('Source branch (head.ref) is required');
-    }
-    if (typeof targetBranch !== 'string' || !targetBranch.trim()) {
-      throw AppError.badRequest('Target branch (base.ref) is required');
+    let resolved: ResolvedRepoMapping;
+    try {
+      resolved = await this.resolveOrganizationForRepository(repoName);
+    } catch (err) {
+      if (deliveryId) {
+        await db.updateWebhookDelivery(deliveryId, {
+          status: 'FAILED',
+          error: err instanceof Error ? err.message : 'Unmapped repository',
+          processedAt: new Date().toISOString(),
+        });
+      }
+      throw err;
     }
 
-    // 6. Validate Commit SHA
-    const rawSha = pr.head?.sha;
-    if (typeof rawSha !== 'string' || !rawSha.trim()) {
-      throw AppError.badRequest('Head commit SHA (head.sha) is required');
+    const orgId = resolved.organizationId;
+    if (deliveryId) {
+      await db.updateWebhookDelivery(deliveryId, {
+        status: 'PROCESSING',
+        organizationId: orgId,
+        prNumber,
+      });
     }
-    const commitHash = rawSha.trim().slice(0, 10);
 
-    // 7. Validate Changed Files (never fabricate files)
-    const files = this.validateFiles(payload.files ?? pr.files);
+    await AuditWriter.record({
+      organizationId: orgId,
+      correlationId: deliveryId,
+      actor: {
+        name: pr.user?.login || 'GitHub Webhook',
+        type: 'SYSTEM',
+      },
+      action: 'WEBHOOK_RECEIVED',
+      actionTitle: `Received GitHub pull_request.${action} for ${repoName} #${prNumber}`,
+      resource: {
+        type: 'WEBHOOK',
+        id: deliveryId || `${repoName}#${prNumber}`,
+        name: `${repoName} PR #${prNumber}`,
+      },
+      result: 'SUCCESS',
+      source: 'GITHUB_WEBHOOK',
+      details: `Processing pull_request (${action}) webhook event for ${repoName} #${prNumber}.`,
+      metadata: { event, action, repository: repoName, prNumber, deliveryId },
+    });
 
-    // 8. Resolve Organization explicitly from registered service or connected integration (never infer/guess)
-    const orgId = await this.resolveOrganizationForRepository(repoName);
+    const supportedActions = new Set(['opened', 'synchronize', 'reopened', 'closed']);
+    if (!supportedActions.has(action)) {
+      if (deliveryId) {
+        await db.updateWebhookDelivery(deliveryId, {
+          status: 'IGNORED',
+          processedAt: new Date().toISOString(),
+        });
+      }
+      return { status: 'ignored', action, deliveryId };
+    }
+
+    // Handle PR close / merge lifecycle
+    if (action === 'closed') {
+      const existing = await db.findChangeByRepoAndNumber(orgId, repoName, prNumber);
+      const isMerged = Boolean(pr.merged || pr.merged_at);
+      const nextStatus: DbChange['status'] = isMerged ? 'DEPLOYED' : 'REJECTED';
+
+      let updatedChangeId: string | undefined;
+      if (existing) {
+        const updated = await db.updateChangeStatus(existing.id, nextStatus, orgId);
+        updatedChangeId = updated?.id;
+      }
+
+      if (deliveryId) {
+        await db.updateWebhookDelivery(deliveryId, {
+          status: 'PROCESSED',
+          changeId: updatedChangeId,
+          processedAt: new Date().toISOString(),
+        });
+      }
+
+      await AuditWriter.record({
+        organizationId: orgId,
+        correlationId: deliveryId,
+        actor: {
+          name: pr.merged_by?.login || pr.user?.login || 'GitHub',
+          type: 'SYSTEM',
+        },
+        action: isMerged ? 'PR_ANALYZED' : 'CHANGE_BLOCKED',
+        actionTitle: isMerged
+          ? `PR #${prNumber} merged in ${repoName}`
+          : `PR #${prNumber} closed without merge in ${repoName}`,
+        resource: {
+          type: 'CHANGE',
+          id: updatedChangeId || `${repoName}#${prNumber}`,
+          name: existing?.title || pr.title || `PR #${prNumber}`,
+        },
+        result: isMerged ? 'SUCCESS' : 'WARNING',
+        source: 'GITHUB_WEBHOOK',
+        details: isMerged
+          ? `Pull request #${prNumber} merged; Change status updated to DEPLOYED.`
+          : `Pull request #${prNumber} closed without merge; Change status updated to REJECTED.`,
+      });
+
+      return {
+        status: 'processed',
+        action,
+        number: prNumber,
+        changeId: updatedChangeId,
+        deliveryId,
+      };
+    }
+
+    // opened / synchronize / reopened -> fetch real PR details, files & commits via GitHub API
+    const [owner, repo] = repoName.split('/');
+    if (!owner || !repo) {
+      throw AppError.badRequest(`Invalid GitHub repository full_name '${repoName}'`);
+    }
+
+    const payloadInstallationId = payload.installation?.id
+      ? String(payload.installation.id)
+      : undefined;
+
+    let prContext: GitHubPullRequestContext;
+    try {
+      const effectiveInstallationId = await client.resolveInstallationIdForRepository(
+        owner,
+        repo,
+        resolved.installationId || payloadInstallationId
+      );
+
+      prContext = await client.fetchPullRequestContext(
+        owner,
+        repo,
+        prNumber,
+        effectiveInstallationId
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'GitHub API fetch failed';
+      if (deliveryId) {
+        await db.updateWebhookDelivery(deliveryId, {
+          status: 'FAILED',
+          error: message,
+          processedAt: new Date().toISOString(),
+        });
+      }
+      await AuditWriter.record({
+        organizationId: orgId,
+        correlationId: deliveryId,
+        actor: { name: 'GitHub App Client', type: 'SYSTEM' },
+        action: 'GITHUB_API_ERROR',
+        actionTitle: `Failed to fetch PR #${prNumber} from GitHub (${repoName})`,
+        resource: {
+          type: 'WEBHOOK',
+          id: deliveryId || `${repoName}#${prNumber}`,
+          name: `${repoName} PR #${prNumber}`,
+        },
+        result: 'FAILED',
+        source: 'GITHUB_WEBHOOK',
+        details: message,
+      });
+      throw err;
+    }
+
+    const fetchedPr = prContext.pullRequest;
+    const files: GitHubChangedFile[] = prContext.files;
+    if (!Array.isArray(files) || files.length === 0) {
+      const msg = `GitHub API returned zero changed files for ${repoName} PR #${prNumber}`;
+      if (deliveryId) {
+        await db.updateWebhookDelivery(deliveryId, {
+          status: 'FAILED',
+          error: msg,
+          processedAt: new Date().toISOString(),
+        });
+      }
+      await AuditWriter.record({
+        organizationId: orgId,
+        correlationId: deliveryId,
+        actor: { name: 'GitHub App Client', type: 'SYSTEM' },
+        action: 'PR_ANALYSIS_FAILED',
+        actionTitle: `PR #${prNumber} contains no analyzable file changes`,
+        resource: {
+          type: 'CHANGE',
+          id: `${repoName}#${prNumber}`,
+          name: fetchedPr.title,
+        },
+        result: 'FAILED',
+        source: 'GITHUB_WEBHOOK',
+        details: msg,
+      });
+      throw AppError.badRequest(msg);
+    }
+
+    await AuditWriter.record({
+      organizationId: orgId,
+      correlationId: deliveryId,
+      actor: { name: 'GitHub App Client', type: 'SYSTEM' },
+      action: 'PR_FETCHED',
+      actionTitle: `Fetched PR #${prNumber} (${files.length} changed file(s)) from GitHub`,
+      resource: {
+        type: 'CHANGE',
+        id: `${repoName}#${prNumber}`,
+        name: fetchedPr.title,
+      },
+      result: 'SUCCESS',
+      source: 'GITHUB_WEBHOOK',
+      details: `Fetched ${files.length} changed file(s) and ${prContext.commits.length} commit(s) for ${repoName} PR #${prNumber}.`,
+      metadata: {
+        filesCount: files.length,
+        commitsCount: prContext.commits.length,
+        headSha: fetchedPr.head.sha,
+      },
+    });
+
+    const diffs =
+      prContext.diffs.length > 0 ? prContext.diffs : files.map(parseGitHubPatchToDiffFile);
+
+    const sqlContent = files
+      .filter((f) => /\.sql$|\/migrations\//i.test(f.filename) && f.patch)
+      .map((f) => f.patch!)
+      .join('\n');
+
+    // Load actual organization-scoped services, dependencies & history from MongoDB
+    const blastInputs = await db.buildBlastRadiusInputs(orgId, repoName);
+    const serviceId = resolved.serviceId || blastInputs.rootServiceId;
+
+    const username = fetchedPr.user.login;
+    const authorName = fetchedPr.user.name?.trim() || username;
+    const targetEnvironment =
+      resolved.environment ||
+      (fetchedPr.base.ref === 'staging'
+        ? 'STAGING'
+        : fetchedPr.base.ref === 'develop' || fetchedPr.base.ref === 'dev'
+          ? 'DEVELOPMENT'
+          : 'PRODUCTION');
 
     const analysisOutput = RiskScoringEngine.analyze(
       {
-        title,
+        title: fetchedPr.title,
         repository: repoName,
         author: {
           name: authorName,
           username,
-          isAiAgent: false,
+          isAiAgent: fetchedPr.user.type === 'Bot',
         },
-        files,
-        sqlContent: payload.sqlContent,
+        files: files.map((f) => ({
+          filename: f.filename,
+          additions: f.additions,
+          deletions: f.deletions,
+          patch: f.patch,
+        })),
+        sqlContent: sqlContent || undefined,
+        serviceId,
+        hasDependencyData: blastInputs.hasDependencyData,
       },
-      db.getServices(),
-      db.getDependencies(),
-      db.getHistory()
+      blastInputs.services,
+      blastInputs.dependencies,
+      blastInputs.history
     );
 
-    const createdChange = await db.createChange({
-      organization_id: orgId,
-      number: prNumber,
-      external_id: String(prNumber),
-      title,
-      type: 'PULL_REQUEST',
-      author: {
-        name: authorName,
-        username,
-        avatar: typeof pr.user?.avatar_url === 'string' ? pr.user.avatar_url : '',
-        isAiAgent: false,
+    const isSecuritySensitive = files.some((f) =>
+      /\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(f.filename)
+    );
+    const hasDbMigration = files.some((f) => /\.sql$|\/migrations\//i.test(f.filename));
+    const hasTestFiles = files.some((f) => /\b(test|spec|__tests__)\b/i.test(f.filename));
+    const totalLineChurn = files.reduce((s, f) => s + f.additions + f.deletions, 0);
+
+    const [orgPolicies, orgSettings] = await Promise.all([
+      db.listPolicies(orgId),
+      db.getSettings(orgId),
+    ]);
+
+    const policyEvalSummary = PolicyEngine.evaluatePoliciesForChange({
+      organizationId: orgId,
+      policies: orgPolicies,
+      context: {
+        risk_score: analysisOutput.score,
+        risk_level: analysisOutput.level,
+        has_db_migration: hasDbMigration,
+        is_security_sensitive: isSecuritySensitive,
+        critical_service_impact: analysisOutput.impact.affectedServices.some(
+          (s) => s.tier === 'TIER_1'
+        ),
+        blast_radius_score: analysisOutput.impact.overallScore,
+        change_size_lines: totalLineChurn,
+        has_test_files: hasTestFiles,
+        environment: targetEnvironment,
+        service_tier: analysisOutput.impact.affectedServices[0]?.tier || 'TIER_2',
       },
+      riskScoreThreshold: orgSettings.general.riskScoreThreshold || 75,
       repository: repoName,
-      branch: {
-        source: sourceBranch.trim(),
-        target: targetBranch.trim(),
-      },
-      commitHash,
-      risk: {
-        score: analysisOutput.score,
-        level: analysisOutput.level,
-        confidence: analysisOutput.confidence,
-        summary: analysisOutput.summary,
-        reasons: analysisOutput.reasons,
-        factors: analysisOutput.factors,
-      },
-      analysis: analysisOutput.analysis,
-      impact: analysisOutput.impact,
-      historicalSimilarity: analysisOutput.historicalSimilarity,
-      policyRecommendation: analysisOutput.policyRecommendation,
-      filesChangedCount: files.length,
-      additions: files.reduce((s, f) => s + f.additions, 0),
-      deletions: files.reduce((s, f) => s + f.deletions, 0),
-      status: analysisOutput.score >= 70 ? 'AWAITING_REVIEW' : 'CANARY_RECOMMENDED',
-      environment: 'PRODUCTION',
+      prNumber,
     });
+
+    let derivedStatus: DbChange['status'] = 'CANARY_RECOMMENDED';
+    if (policyEvalSummary.decision === 'BLOCK') {
+      derivedStatus = 'POLICY_BLOCKED';
+    } else if (
+      policyEvalSummary.decision === 'PAUSE' ||
+      policyEvalSummary.requiredApprovals > 0 ||
+      analysisOutput.policyRecommendation.humanApprovalRequired
+    ) {
+      derivedStatus = 'AWAITING_REVIEW';
+    }
+
+    const totalAdditions = files.reduce((s, f) => s + f.additions, 0);
+    const totalDeletions = files.reduce((s, f) => s + f.deletions, 0);
+
+    const { change: savedChange } = await db.upsertChangeByRepoAndNumber(
+      orgId,
+      repoName,
+      prNumber,
+      {
+        organization_id: orgId,
+        number: prNumber,
+        external_id: String(fetchedPr.id || prNumber),
+        title: fetchedPr.title,
+        type: fetchedPr.user.type === 'Bot' ? 'AI_GENERATED' : 'PULL_REQUEST',
+        author: {
+          name: authorName,
+          username,
+          avatar: fetchedPr.user.avatar_url || '',
+          isAiAgent: fetchedPr.user.type === 'Bot',
+        },
+        repository: repoName,
+        branch: {
+          source: fetchedPr.head.ref,
+          target: fetchedPr.base.ref,
+        },
+        commitHash: fetchedPr.head.sha.slice(0, 10),
+        risk: {
+          score: analysisOutput.score,
+          level: analysisOutput.level,
+          confidence: analysisOutput.confidence,
+          summary: analysisOutput.summary,
+          reasons: analysisOutput.reasons,
+          factors: analysisOutput.factors,
+        },
+        analysis: analysisOutput.analysis,
+        impact: analysisOutput.impact,
+        historicalSimilarity: analysisOutput.historicalSimilarity,
+        policyRecommendation: {
+          ...analysisOutput.policyRecommendation,
+          humanApprovalRequired:
+            policyEvalSummary.requiredApprovals > 0 ||
+            analysisOutput.policyRecommendation.humanApprovalRequired,
+          suggestedAction:
+            policyEvalSummary.decision === 'BLOCK'
+              ? 'BLOCK'
+              : policyEvalSummary.decision === 'PAUSE'
+                ? 'APPROVE_POLICY'
+                : analysisOutput.policyRecommendation.suggestedAction,
+        },
+        filesChangedCount: files.length,
+        additions: totalAdditions,
+        deletions: totalDeletions,
+        status: derivedStatus,
+        environment: targetEnvironment,
+        diffs,
+        externalUrl: fetchedPr.html_url,
+        policyEvaluation: {
+          decision: policyEvalSummary.decision,
+          reason: policyEvalSummary.reason,
+          evaluatedAt: policyEvalSummary.evaluatedAt,
+          requiredApprovals: policyEvalSummary.requiredApprovals,
+          policyEvaluations: policyEvalSummary.evaluations.map((e) => ({
+            policyId: e.policyId,
+            policyName: e.policyName,
+            policyVersion: e.policyVersion,
+            enforcementMode: e.enforcementMode,
+            decision: e.decision,
+            reason: e.reason,
+            triggeredRulesCount: e.triggeredRules.length,
+          })),
+        },
+      }
+    );
+
+    // Persist individual PolicyEvaluationRecords linked to the final change ID
+    for (const evalRec of policyEvalSummary.evaluations) {
+      evalRec.changeId = savedChange.id;
+      await db.savePolicyEvaluation(evalRec);
+    }
+
+    // Refresh repository sync timestamp if registered
+    const existingRepoMap = await db.findGitHubRepositoryMapping(repoName);
+    if (existingRepoMap && existingRepoMap.organizationId === orgId) {
+      await db.upsertGitHubRepositoryMapping({
+        organizationId: orgId,
+        fullName: existingRepoMap.fullName,
+        owner: existingRepoMap.owner,
+        name: existingRepoMap.name,
+        installationId: existingRepoMap.installationId || resolved.installationId,
+        defaultBranch: prContext.repository.default_branch || existingRepoMap.defaultBranch,
+        environment: existingRepoMap.environment,
+        serviceId: existingRepoMap.serviceId,
+        serviceName: existingRepoMap.serviceName,
+        webhookActive: true,
+        lastSyncAt: new Date().toISOString(),
+        lastDeliveryId: deliveryId,
+      });
+    }
+
+    await AuditWriter.record({
+      organizationId: orgId,
+      correlationId: deliveryId,
+      actor: { name: 'ChangeGuard Risk Engine', type: 'AI_AGENT' },
+      action: 'PR_ANALYZED',
+      actionTitle: `Risk Assessment Generated for PR #${prNumber}: ${analysisOutput.score}/100 (${analysisOutput.level})`,
+      resource: {
+        type: 'CHANGE',
+        id: savedChange.id,
+        name: `PR #${prNumber}: ${fetchedPr.title}`,
+      },
+      result: analysisOutput.level === 'CRITICAL' ? 'WARNING' : 'SUCCESS',
+      source: 'GITHUB_WEBHOOK',
+      details: analysisOutput.summary,
+      metadata: {
+        repository: repoName,
+        prNumber,
+        riskScore: analysisOutput.score,
+        riskLevel: analysisOutput.level,
+        hasDependencyData: blastInputs.hasDependencyData,
+        filesChanged: files.length,
+      },
+    });
+
+    await AuditWriter.record({
+      organizationId: orgId,
+      correlationId: deliveryId,
+      actor: { name: 'ChangeGuard Policy Engine', type: 'POLICY_ENGINE' },
+      action: policyEvalSummary.decision === 'BLOCK' ? 'CHANGE_BLOCKED' : 'POLICY_EVALUATED',
+      actionTitle: `Policy Decision for PR #${prNumber}: ${policyEvalSummary.decision}`,
+      resource: {
+        type: 'CHANGE',
+        id: savedChange.id,
+        name: `PR #${prNumber}: ${fetchedPr.title}`,
+      },
+      result:
+        policyEvalSummary.decision === 'BLOCK'
+          ? 'WARNING'
+          : policyEvalSummary.decision === 'PAUSE'
+            ? 'WARNING'
+            : 'SUCCESS',
+      source: 'POLICY_ENGINE',
+      details: policyEvalSummary.reason,
+      metadata: {
+        decision: policyEvalSummary.decision,
+        requiredApprovals: policyEvalSummary.requiredApprovals,
+        evaluationsCount: policyEvalSummary.evaluations.length,
+      },
+    });
+
+    if (deliveryId) {
+      await db.updateWebhookDelivery(deliveryId, {
+        status: 'PROCESSED',
+        changeId: savedChange.id,
+        processedAt: new Date().toISOString(),
+      });
+    }
 
     return {
       status: 'processed',
-      changeId: createdChange.id,
-      number: createdChange.number,
-      riskScore: createdChange.risk.score,
-      riskLevel: createdChange.risk.level,
-      statusCheckUrl: `https://github.com/${repoName}/pull/${prNumber}/checks`,
+      action,
+      changeId: savedChange.id,
+      number: savedChange.number,
+      riskScore: savedChange.risk.score,
+      riskLevel: savedChange.risk.level,
+      policyDecision: policyEvalSummary.decision,
+      policyReason: policyEvalSummary.reason,
+      filesAnalyzed: files.length,
+      hasDependencyData: blastInputs.hasDependencyData,
+      statusCheckUrl: fetchedPr.html_url || `https://github.com/${repoName}/pull/${prNumber}`,
+      deliveryId,
     };
+  }
+
+  public static async listDeliveries(orgId: string) {
+    return db.listWebhookDeliveries(orgId);
+  }
+
+  public static async listRepositories(orgId: string, includeInstallationRepos = false) {
+    const mapped = await db.listGitHubRepositoryMappings(orgId);
+    if (!includeInstallationRepos || !githubAppClient.isConfigured()) {
+      return { mapped, availableFromGitHub: [] as any[], githubAppConfigured: githubAppClient.isConfigured() };
+    }
+
+    try {
+      const repos = await githubAppClient.listInstallationRepositories();
+      return {
+        mapped,
+        availableFromGitHub: repos.map((r) => ({
+          id: r.id,
+          fullName: r.full_name,
+          name: r.name,
+          private: r.private,
+          defaultBranch: r.default_branch,
+          htmlUrl: r.html_url,
+        })),
+        githubAppConfigured: true,
+      };
+    } catch (err) {
+      return {
+        mapped,
+        availableFromGitHub: [],
+        githubAppConfigured: true,
+        githubError: err instanceof Error ? err.message : 'Unable to fetch GitHub installation repositories',
+      };
+    }
+  }
+
+  public static async registerRepository(
+    orgId: string,
+    body: RegisterGitHubRepoBody,
+    user: { id: string; name: string; email: string }
+  ) {
+    const fullName = body?.fullName?.trim();
+    if (!fullName || !fullName.includes('/')) {
+      throw AppError.badRequest('Repository fullName must be in owner/repo format');
+    }
+    const [owner, name] = fullName.split('/');
+
+    const mapping = await db.upsertGitHubRepositoryMapping({
+      organizationId: orgId,
+      fullName: fullName.toLowerCase(),
+      owner: owner.trim(),
+      name: name.trim(),
+      installationId: body.installationId?.trim() || undefined,
+      defaultBranch: body.defaultBranch?.trim() || 'main',
+      environment: body.environment || 'PRODUCTION',
+      serviceId: body.serviceId?.trim() || undefined,
+      serviceName: body.serviceName?.trim() || undefined,
+      webhookActive: body.webhookActive ?? true,
+    });
+
+    await AuditWriter.record({
+      organizationId: orgId,
+      actor: { id: user.id, name: user.name, email: user.email, type: 'USER' },
+      action: 'INTEGRATION_CONFIGURED',
+      actionTitle: `Mapped GitHub repository ${mapping.fullName}`,
+      resource: { type: 'INTEGRATION', id: mapping.id, name: mapping.fullName },
+      result: 'SUCCESS',
+      source: 'WEB_CONSOLE',
+      details: `Mapped GitHub repository ${mapping.fullName} (branch ${mapping.defaultBranch}, env ${mapping.environment}) to organization.`,
+    });
+
+    return mapping;
   }
 }

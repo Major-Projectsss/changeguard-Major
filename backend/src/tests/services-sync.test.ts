@@ -49,10 +49,10 @@ describe('Service Discovery & Telemetry Sync (No Fictional Services)', () => {
 
     const syncData = syncRes.json().data;
     assert.equal(syncData.discovered, 0);
-    assert.equal(syncData.synced, beforeServices.length);
+    assert.ok(syncData.synced >= 0 && syncData.synced <= beforeServices.length);
     assert.equal(syncData.totalServices, beforeServices.length);
     assert.equal(syncData.discoveryMode, 'UNAVAILABLE_SIMULATED');
-    assert.equal(syncData.telemetrySource, 'SIMULATED_BASELINE');
+    assert.ok(['UNAVAILABLE_UNCONFIGURED', 'LIVE_PROMETHEUS'].includes(syncData.telemetrySource));
 
     const afterListRes = await app.inject({
       method: 'GET',

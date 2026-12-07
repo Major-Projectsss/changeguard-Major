@@ -190,14 +190,17 @@ export const ReleasePolicyCard: React.FC<ReleasePolicyCardProps> = ({
         variant="danger"
       />
 
-      {/* Modify Policy Feedback */}
+      {/* Modify Policy Navigation Info */}
       <ConfirmDialog
         isOpen={showModifyModal}
         onClose={() => setShowModifyModal(false)}
-        onConfirm={() => setShowModifyModal(false)}
-        title="Modify Release Policy Parameters"
-        description="You can customize canary stages (e.g. 10% → 50% → 100%) and override error rate thresholds in the Policy Editor."
-        confirmLabel="Save Custom Policy"
+        onConfirm={() => {
+          setShowModifyModal(false);
+          window.location.assign('/policies');
+        }}
+        title="Customize Organization Release Policies"
+        description="Per-change policy overrides are managed through Organization Release Policies. Open the Policy Editor to inspect or update active rollout rules."
+        confirmLabel="Open Policies"
         variant="primary"
       />
     </>

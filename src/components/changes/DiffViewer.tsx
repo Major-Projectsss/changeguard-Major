@@ -5,10 +5,34 @@ import { cn } from '../../utils/cn';
 
 interface DiffViewerProps {
   diffs?: DiffFile[];
+  commitHash?: string;
+  environment?: string;
+  dependencyChain?: string[];
+  affectedServices?: string[];
+  identifiedRisks?: string[];
 }
 
-export const DiffViewer: React.FC<DiffViewerProps> = ({ diffs = [] }) => {
+export const DiffViewer: React.FC<DiffViewerProps> = ({
+  diffs = [],
+  commitHash,
+  environment,
+  dependencyChain = [],
+  affectedServices = [],
+  identifiedRisks = [],
+}) => {
   const [activeTab, setActiveTab] = useState<'files' | 'dependencies' | 'infrastructure' | 'database' | 'security'>('files');
+  const dbDiffs = diffs.filter(
+    f => f.filename.toLowerCase().endsWith('.sql') || f.filename.toLowerCase().includes('migration')
+  );
+  const infraDiffs = diffs.filter(
+    f =>
+      f.filename.toLowerCase().endsWith('.yaml') ||
+      f.filename.toLowerCase().endsWith('.yml') ||
+      f.filename.toLowerCase().endsWith('.tf') ||
+      f.filename.toLowerCase().includes('k8s') ||
+      f.filename.toLowerCase().includes('helm')
+  );
+  const securityFlags = diffs.flatMap(f => f.riskHighlights || []);
 
   return (
     <div className="bg-white border border-slate-200/80 rounded-card shadow-card overflow-hidden">
@@ -25,7 +49,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ diffs = [] }) => {
             )}
           >
             <FileCode size={14} />
-            <span>Files Changed ({diffs.length || 2})</span>
+            <span>Files Changed ({diffs.length})</span>
           </button>
           <button
             onClick={() => setActiveTab('database')}
@@ -36,8 +60,8 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ diffs = [] }) => {
                 : 'border-transparent text-slate-600 hover:text-slate-900'
             )}
           >
-            <Database size={14} className="text-orange-600" />
-            <span>Database (1 DDL Migration)</span>
+            <Database size={14} className={dbDiffs.length > 0 ? 'text-orange-600' : 'text-slate-400'} />
+            <span>Database ({dbDiffs.length} Migration{dbDiffs.length === 1 ? '' : 's'})</span>
           </button>
           <button
             onClick={() => setActiveTab('dependencies')}
@@ -49,7 +73,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ diffs = [] }) => {
             )}
           >
             <Package size={14} />
-            <span>Dependencies</span>
+            <span>Dependencies ({dependencyChain.length || affectedServices.length})</span>
           </button>
           <button
             onClick={() => setActiveTab('infrastructure')}
@@ -77,16 +101,23 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ diffs = [] }) => {
           </button>
         </div>
 
-        <span className="text-[11px] font-mono text-slate-400 hidden sm:inline">
-          Commit 7f9c21b
-        </span>
+        {commitHash && (
+          <span className="text-[11px] font-mono text-slate-400 hidden sm:inline">
+            Commit {commitHash}
+          </span>
+        )}
       </div>
 
       {/* Tab Contents */}
       <div className="p-4 space-y-4">
         {activeTab === 'files' && (
           <div className="space-y-4">
-            {diffs.map((file, fIdx) => (
+            {diffs.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+                No file diff hunks were stored for this change record.
+              </div>
+            ) : (
+              diffs.map((file, fIdx) => (
               <div key={fIdx} className="border border-slate-200 rounded-lg overflow-hidden font-mono text-xs">
                 {/* File Header */}
                 <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200 flex items-center justify-between">
@@ -136,61 +167,112 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({ diffs = [] }) => {
                   ))}
                 </div>
               </div>
-            ))}
+              ))
+            )}
           </div>
         )}
 
         {activeTab === 'database' && (
-          <div className="border border-orange-200 bg-orange-50/20 rounded-lg p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <Database size={16} className="text-orange-600" />
-              <h4 className="text-xs font-bold text-slate-900 font-mono">
-                migrations/20260927_add_idempotency_key_index.sql
-              </h4>
+          dbDiffs.length > 0 ? (
+            <div className="space-y-3">
+              {dbDiffs.map((file, idx) => (
+                <div key={idx} className="border border-orange-200 bg-orange-50/20 rounded-lg p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Database size={16} className="text-orange-600" />
+                      <h4 className="text-xs font-bold text-slate-900 font-mono">{file.filename}</h4>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      +{file.additions} / -{file.deletions}
+                    </span>
+                  </div>
+                  {file.riskHighlights && file.riskHighlights.length > 0 && (
+                    <p className="text-xs text-amber-900">{file.riskHighlights.join(' • ')}</p>
+                  )}
+                  <div className="bg-slate-900 text-slate-100 p-3 rounded font-mono text-xs overflow-x-auto leading-relaxed">
+                    {file.chunks.flatMap(c => c.lines).map((line, lIdx) => (
+                      <div key={lIdx}>{line.text}</div>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
-            <div className="bg-slate-900 text-slate-100 p-3 rounded font-mono text-xs overflow-x-auto">
-              <code>
-                {`-- Migration: Add idempotency column and unique index
-ALTER TABLE checkout_orders ADD COLUMN idempotency_key VARCHAR(64);
-CREATE UNIQUE INDEX idx_checkout_orders_idempotency ON checkout_orders (idempotency_key);
--- Warning flagged by ChangeGuard: consider CREATE INDEX CONCURRENTLY to avoid table lock`}
-              </code>
+          ) : (
+            <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+              No SQL or schema migration diffs detected for this change.
             </div>
-            <div className="text-xs text-slate-700 bg-white p-3 rounded border border-orange-200 space-y-1">
-              <p className="font-semibold text-orange-900">ChangeGuard Safety Evaluation:</p>
-              <p>
-                The table <code>checkout_orders</code> receives ~18,000 queries/second. Executing <code>CREATE UNIQUE INDEX</code> without <code>CONCURRENTLY</code> will acquire a <code>ShareLock</code>, blocking incoming writes and causing connection queue saturation.
-              </p>
-            </div>
-          </div>
+          )
         )}
 
         {activeTab === 'dependencies' && (
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
-            <p className="font-semibold text-slate-900">Downstream Dependencies:</p>
-            <p className="text-slate-500">No dependency impact records available for this diff.</p>
-          </div>
+          dependencyChain.length > 0 || affectedServices.length > 0 ? (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
+              <p className="font-semibold text-slate-900">Impacted Service &amp; Dependency Chain</p>
+              {dependencyChain.length > 0 && (
+                <p className="font-mono text-slate-700">{dependencyChain.join(' → ')}</p>
+              )}
+              {affectedServices.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {affectedServices.map(svc => (
+                    <span
+                      key={svc}
+                      className="px-2 py-0.5 bg-white border border-slate-200 rounded font-mono text-[11px] text-slate-700"
+                    >
+                      {svc}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+              No dependency impact records available for this diff.
+            </div>
+          )
         )}
 
         {activeTab === 'infrastructure' && (
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
-            <p className="font-semibold text-slate-900">Kubernetes & Argo Rollouts Topology:</p>
-            <p className="text-slate-600">
-              Deployment configured for Argo Rollouts CRD in namespace <code>production</code>. Replica count: 12 pods with horizontal pod autoscaler (HPA) min 6 / max 24.
-            </p>
-          </div>
+          infraDiffs.length > 0 ? (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
+              <p className="font-semibold text-slate-900">
+                Infrastructure / Manifest Files ({environment || 'Unspecified Env'})
+              </p>
+              <ul className="list-disc pl-4 space-y-1 font-mono text-slate-700">
+                {infraDiffs.map(f => (
+                  <li key={f.filename}>
+                    {f.filename} (+{f.additions} / -{f.deletions})
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+              No Kubernetes/Terraform manifest diffs ingested and no live cluster topology connected for this change.
+            </div>
+          )
         )}
 
         {activeTab === 'security' && (
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
-            <div className="flex items-center gap-2 text-emerald-700 font-semibold">
-              <ShieldAlert size={14} className="text-emerald-600" />
-              <span>Static Application Security Testing (SAST) Passed</span>
+          securityFlags.length > 0 || identifiedRisks.length > 0 ? (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-2">
+              <div className="flex items-center gap-2 text-slate-900 font-semibold">
+                <ShieldAlert size={14} className="text-amber-600" />
+                <span>Recorded Risk &amp; Security Findings</span>
+              </div>
+              <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                {[...securityFlags, ...identifiedRisks].map((finding, idx) => (
+                  <li key={idx}>{finding}</li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-slate-500 pt-1">
+                Note: External SAST scanner integration is not connected unless reported by CI webhook payloads.
+              </p>
             </div>
-            <p className="text-slate-600">
-              No secrets, API keys, or SQL injection vectors detected in PR diff. Idempotency hashes use standard SHA-256.
-            </p>
-          </div>
+          ) : (
+            <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+              No SAST scan findings attached. External security scanner is not connected for this change.
+            </div>
+          )
         )}
       </div>
     </div>

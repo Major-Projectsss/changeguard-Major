@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { User, UserRole } from '../types/auth';
-import { teamService, InviteMemberPayload } from '../services/team.service';
+import { teamService, InviteMemberPayload, InvitationSummary } from '../services/team.service';
 import { isLiveMode } from '../utils/dataSource';
 
 export function useTeam() {
@@ -40,10 +40,13 @@ export function useTeam() {
     };
   }, [fetchMembers]);
 
-  const inviteMember = useCallback(async (payload: InviteMemberPayload): Promise<User> => {
-    const created = await teamService.inviteMember(payload);
-    setMembers(prev => [...prev, created]);
-    return created;
+  const inviteMember = useCallback(async (payload: InviteMemberPayload): Promise<InvitationSummary | User> => {
+    const result = await teamService.inviteMember(payload);
+    // In live mode, invitations are pending until the invitee sets a password and accepts.
+    if (!isLiveMode() && 'isActive' in result) {
+      setMembers(prev => [...prev, result]);
+    }
+    return result;
   }, []);
 
   const updateMemberRole = useCallback(async (userId: string, role: UserRole): Promise<User> => {

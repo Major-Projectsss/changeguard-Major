@@ -14,6 +14,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useSimulation } from '../../context/SimulationContext';
+import { useChanges } from '../../hooks/useChanges';
+import { useDeployments } from '../../hooks/useDeployments';
+import { useIncidents } from '../../hooks/useIncidents';
+import { isLiveMode } from '../../utils/dataSource';
 import { cn } from '../../utils/cn';
 
 interface CommandPaletteProps {
@@ -24,9 +28,19 @@ interface CommandPaletteProps {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [live, setLive] = useState(isLiveMode());
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const { changes, deployments, incidents, setCurrentEnvironment, simulateFailure } = useSimulation();
+  const { simulateFailure } = useSimulation();
+  const { changes } = useChanges();
+  const { deployments } = useDeployments();
+  const { incidents } = useIncidents();
+
+  useEffect(() => {
+    const syncMode = () => setLive(isLiveMode());
+    window.addEventListener('cg:data-source-change', syncMode);
+    return () => window.removeEventListener('cg:data-source-change', syncMode);
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -129,19 +143,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
         onClose();
       },
     },
-    // Simulation Trigger
-    {
-      id: 'demo-sim-failure',
-      category: 'Demo Simulation',
-      title: 'Simulate Telemetry Anomaly & Rollout Pause',
-      subtitle: 'Trigger error spike (0.42% → 3.7%) on Checkout Service v2.8.4',
-      icon: Flame,
-      action: () => {
-        simulateFailure('dep-checkout-284');
-        navigate('/deployments/dep-checkout-284');
-        onClose();
-      },
-    },
+    // Demo Simulation Trigger (strictly excluded from Live API mode)
+    ...(!live
+      ? [
+          {
+            id: 'demo-sim-failure',
+            category: 'Demo Simulation',
+            title: 'Simulate Telemetry Anomaly & Rollout Pause',
+            subtitle: 'Trigger error spike (0.42% → 3.7%) on Checkout Service v2.8.4',
+            icon: Flame,
+            action: () => {
+              simulateFailure('dep-checkout-284');
+              navigate('/deployments/dep-checkout-284');
+              onClose();
+            },
+          },
+        ]
+      : []),
   ];
 
   const filtered = commands.filter(

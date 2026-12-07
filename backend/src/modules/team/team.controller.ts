@@ -1,10 +1,17 @@
+
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { TeamService } from './team.service.js';
-import { InviteMemberBody, UpdateRoleBody } from './team.types.js';
+import {
+  AcceptInvitationBody,
+  InviteMemberBody,
+  UpdateRoleBody,
+  ValidateInvitationQuery,
+} from './team.types.js';
 
 export class TeamController {
   public static async listMembers(request: FastifyRequest, reply: FastifyReply) {
     const members = await TeamService.listMembers(request.user!.organizationId);
+
     return reply.status(200).send({
       data: members,
       meta: {
@@ -17,10 +24,40 @@ export class TeamController {
     request: FastifyRequest<{ Body: InviteMemberBody }>,
     reply: FastifyReply
   ) {
-    const member = await TeamService.inviteMember(request.user!.organizationId, request.body);
+    const invitation = await TeamService.inviteMember(
+      request.user!.organizationId,
+      request.body,
+      request.user!.id
+    );
+
     return reply.status(201).send({
+      success: true,
+      message: 'Invitation sent successfully',
+      data: invitation,
+    });
+  }
+
+  public static async validateInvitation(
+    request: FastifyRequest<{ Querystring: ValidateInvitationQuery }>,
+    reply: FastifyReply
+  ) {
+    const result = await TeamService.validateInvitation(request.query.token || '');
+
+    return reply.status(200).send({
+      data: result,
+    });
+  }
+
+  public static async acceptInvitation(
+    request: FastifyRequest<{ Body: AcceptInvitationBody }>,
+    reply: FastifyReply
+  ) {
+    const member = await TeamService.acceptInvitation(request.body);
+
+    return reply.status(200).send({
+      success: true,
+      message: 'Invitation accepted and account activated successfully',
       data: member,
-      message: 'Member invitation created successfully',
     });
   }
 
@@ -29,7 +66,13 @@ export class TeamController {
     reply: FastifyReply
   ) {
     const { userId } = request.params;
-    const member = await TeamService.updateMemberRole(userId, request.body.role);
+
+    const member = await TeamService.updateMemberRole(
+      userId,
+      request.body.role,
+      request.user!.organizationId
+    );
+
     return reply.status(200).send({
       data: member,
     });
@@ -40,7 +83,13 @@ export class TeamController {
     reply: FastifyReply
   ) {
     const { userId } = request.params;
-    await TeamService.removeMember(userId, request.user!.id);
+
+    await TeamService.removeMember(
+      userId,
+      request.user!.id,
+      request.user!.organizationId
+    );
+
     return reply.status(200).send({
       success: true,
       message: 'Member removed successfully',

@@ -166,7 +166,7 @@ export class PoliciesService {
     return output;
   }
 
-  public static async getVersions(id: string): Promise<PolicyVersionRecord[]> {
-    return PoliciesRepository.getVersions(id);
+  public static async getVersions(id: string, orgId?: string): Promise<PolicyVersionRecord[]> {
+    return PoliciesRepository.getVersions(id, orgId);
   }
 }

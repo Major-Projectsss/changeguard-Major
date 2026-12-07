@@ -6,11 +6,15 @@ export class IntegrationsRepository {
     return db.listIntegrations(orgId);
   }
 
-  public static async findById(id: string): Promise<IntegrationRecord | null> {
-    return db.getIntegrationById(id);
+  public static async findById(id: string, orgId?: string): Promise<IntegrationRecord | null> {
+    return db.getIntegrationById(id, orgId);
   }
 
-  public static async update(id: string, updates: Partial<IntegrationRecord>): Promise<IntegrationRecord> {
-    return db.updateIntegration(id, updates);
+  public static async update(
+    id: string,
+    updates: Partial<IntegrationRecord>,
+    orgId?: string
+  ): Promise<IntegrationRecord> {
+    return db.updateIntegration(id, updates, orgId);
   }
 }

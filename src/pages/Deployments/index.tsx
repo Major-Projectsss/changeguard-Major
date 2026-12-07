@@ -103,7 +103,7 @@ export const DeploymentsPage: React.FC = () => {
             </Button>
           )}
 
-          {!isSimulatingFailure ? (
+          {!isLive && (!isSimulatingFailure ? (
             <Button
               variant="outline"
               size="sm"
@@ -123,7 +123,7 @@ export const DeploymentsPage: React.FC = () => {
             >
               Reset Simulation
             </Button>
-          )}
+          ))}
         </div>
       </div>
 

@@ -23,6 +23,7 @@ export const IntegrationConfigModal: React.FC<IntegrationConfigModalProps> = ({
 }) => {
   const [repo, setRepo] = useState('');
   const [branch, setBranch] = useState('main');
+  const [installationId, setInstallationId] = useState('');
   const [webhookEnabled, setWebhookEnabled] = useState(true);
   const [endpoint, setEndpoint] = useState('https://api.github.com');
   const [saving, setSaving] = useState(false);
@@ -33,6 +34,7 @@ export const IntegrationConfigModal: React.FC<IntegrationConfigModalProps> = ({
     if (!integration || !isOpen) return;
     setRepo(integration.config.repository || '');
     setBranch(integration.config.branch || 'main');
+    setInstallationId(integration.config.installationId || '');
     setWebhookEnabled(integration.config.webhookEnabled ?? true);
     setEndpoint(integration.config.endpoint || 'https://api.github.com');
     setFeedback(null);
@@ -50,6 +52,7 @@ export const IntegrationConfigModal: React.FC<IntegrationConfigModalProps> = ({
           ...integration.config,
           repository: repo,
           branch,
+          ...(installationId.trim() ? { installationId: installationId.trim() } : {}),
           webhookEnabled,
           endpoint,
         },
@@ -153,6 +156,19 @@ export const IntegrationConfigModal: React.FC<IntegrationConfigModalProps> = ({
               type="text"
               value={branch}
               onChange={e => setBranch(e.target.value)}
+              className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-900 font-mono"
+            />
+          </div>
+        )}
+
+        {(integration.id === 'int-github' || integration.category === 'VCS') && (
+          <div>
+            <label className="font-semibold text-slate-700 block mb-1">GitHub App Installation ID (Optional Override)</label>
+            <input
+              type="text"
+              value={installationId}
+              onChange={e => setInstallationId(e.target.value)}
+              placeholder="e.g. 189798411"
               className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-900 font-mono"
             />
           </div>

@@ -37,4 +37,10 @@ export const changeRoutes: FastifyPluginAsync = async (fastify) => {
     },
     ChangesController.rejectChange as any
   );
+
+  fastify.get(
+    '/api/v1/changes/:id/evaluations',
+    { preHandler: [authenticate] },
+    ChangesController.getEvaluations as any
+  );
 };

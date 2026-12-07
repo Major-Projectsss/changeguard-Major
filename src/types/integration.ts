@@ -23,6 +23,7 @@ export interface Integration {
     repository?: string;
     branch?: string;
     webhookEnabled?: boolean;
+    installationId?: string;
     clusterName?: string;
     namespace?: string;
     metricsRetentionDays?: number;

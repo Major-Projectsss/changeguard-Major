@@ -18,7 +18,10 @@ export class IncidentsController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const incident = await IncidentsService.getIncidentById(request.params.id);
+    const incident = await IncidentsService.getIncidentById(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: incident });
   }
 
@@ -42,7 +45,11 @@ export class IncidentsController {
     request: FastifyRequest<{ Params: { id: string }; Body: UpdateRcaBody }>,
     reply: FastifyReply
   ) {
-    const updated = await IncidentsService.updateRca(request.params.id, request.body);
+    const updated = await IncidentsService.updateRca(
+      request.params.id,
+      request.body,
+      request.user!.organizationId
+    );
     return reply.status(200).send({ data: updated });
   }
 }

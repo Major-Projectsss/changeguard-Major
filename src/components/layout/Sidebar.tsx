@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   ShieldCheck,
@@ -23,6 +23,10 @@ import {
 import { cn } from '../../utils/cn';
 import { useSimulation } from '../../context/SimulationContext';
 import { useAuth } from '../../context/AuthContext';
+import { useChanges } from '../../hooks/useChanges';
+import { useIncidents } from '../../hooks/useIncidents';
+import { useSettings } from '../../hooks/useSettings';
+import { isLiveMode } from '../../utils/dataSource';
 
 interface SidebarProps {
   isCollapsed: boolean;
@@ -38,13 +42,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onMobileClose,
 }) => {
   const location = useLocation();
-  const { currentEnvironment, setCurrentEnvironment, incidents, changes } = useSimulation();
+  const { currentEnvironment, setCurrentEnvironment } = useSimulation();
+  const { changes } = useChanges();
+  const { incidents } = useIncidents();
+  const { settings } = useSettings();
   const { user } = useAuth();
+  const [live, setLive] = useState(isLiveMode());
   const [changesOpen, setChangesOpen] = useState(true);
   const [envDropdownOpen, setEnvDropdownOpen] = useState(false);
 
-  const displayName = user?.email?.split('@')[0] ?? 'User';
+  useEffect(() => {
+    const syncMode = () => setLive(isLiveMode());
+    window.addEventListener('cg:data-source-change', syncMode);
+    return () => window.removeEventListener('cg:data-source-change', syncMode);
+  }, []);
+
+  const displayName = user?.name || user?.email?.split('@')[0] || 'User';
   const displaySecondary = user?.email ?? '';
+  const activeEnvironmentLabel = live
+    ? settings?.general?.defaultEnvironment || 'UNCONFIGURED'
+    : currentEnvironment;
   const initials = displayName
     .split(/\s+/)
     .map(part => part[0])
@@ -288,72 +305,102 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Bottom Section: Env Selector, Org & User Profile */}
         <div className="p-2 border-t border-slate-200 bg-slate-50/40 space-y-2">
-          {/* Environment Selector */}
+          {/* Environment Selector (Demo interactive, Live derived from org settings) */}
           {!isCollapsed ? (
-            <div className="relative">
-              <button
-                onClick={() => setEnvDropdownOpen(!envDropdownOpen)}
+            live ? (
+              <NavLink
+                to="/settings/environments"
+                onClick={onMobileClose}
                 className="w-full flex items-center justify-between px-2.5 py-1.5 bg-white border border-slate-200 rounded-md text-xs text-slate-700 hover:bg-slate-50 transition-colors shadow-subtle"
+                title="Configured default environment in Organization Settings"
               >
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <span
                     className={cn(
                       'w-2 h-2 rounded-full shrink-0',
-                      currentEnvironment === 'PRODUCTION'
+                      activeEnvironmentLabel === 'PRODUCTION'
                         ? 'bg-emerald-500'
-                        : currentEnvironment === 'STAGING'
+                        : activeEnvironmentLabel === 'STAGING'
                           ? 'bg-amber-500'
-                          : 'bg-blue-500'
+                          : activeEnvironmentLabel === 'UNCONFIGURED'
+                            ? 'bg-slate-300'
+                            : 'bg-blue-500'
                     )}
                   />
-                  <span className="font-medium text-slate-900">{currentEnvironment}</span>
+                  <span className="font-medium text-slate-900 truncate">{activeEnvironmentLabel}</span>
                 </div>
-                <ChevronDown size={13} className="text-slate-400" />
-              </button>
-
-              {envDropdownOpen && (
-                <div className="absolute bottom-full left-0 right-0 mb-1 bg-white border border-slate-200 rounded-lg shadow-dropdown p-1 z-50">
-                  {(['PRODUCTION', 'STAGING', 'DEVELOPMENT'] as const).map(env => (
-                    <button
-                      key={env}
-                      onClick={() => {
-                        setCurrentEnvironment(env);
-                        setEnvDropdownOpen(false);
-                      }}
+                <span className="text-[10px] font-mono text-slate-400">CFG</span>
+              </NavLink>
+            ) : (
+              <div className="relative">
+                <button
+                  onClick={() => setEnvDropdownOpen(!envDropdownOpen)}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 bg-white border border-slate-200 rounded-md text-xs text-slate-700 hover:bg-slate-50 transition-colors shadow-subtle"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span
                       className={cn(
-                        'w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors',
-                        currentEnvironment === env
-                          ? 'bg-blue-50 text-brand-700 font-semibold'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        'w-2 h-2 rounded-full shrink-0',
+                        currentEnvironment === 'PRODUCTION'
+                          ? 'bg-emerald-500'
+                          : currentEnvironment === 'STAGING'
+                            ? 'bg-amber-500'
+                            : 'bg-blue-500'
                       )}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span
-                          className={cn(
-                            'w-2 h-2 rounded-full',
-                            env === 'PRODUCTION'
-                              ? 'bg-emerald-500'
-                              : env === 'STAGING'
-                                ? 'bg-amber-500'
-                                : 'bg-blue-500'
-                          )}
-                        />
-                        {env}
-                      </span>
-                      {currentEnvironment === env && <CheckCircle2 size={12} />}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+                    />
+                    <span className="font-medium text-slate-900">{currentEnvironment}</span>
+                  </div>
+                  <ChevronDown size={13} className="text-slate-400" />
+                </button>
+
+                {envDropdownOpen && (
+                  <div className="absolute bottom-full left-0 right-0 mb-1 bg-white border border-slate-200 rounded-lg shadow-dropdown p-1 z-50">
+                    {(['PRODUCTION', 'STAGING', 'DEVELOPMENT'] as const).map(env => (
+                      <button
+                        key={env}
+                        onClick={() => {
+                          setCurrentEnvironment(env);
+                          setEnvDropdownOpen(false);
+                        }}
+                        className={cn(
+                          'w-full flex items-center justify-between px-2.5 py-1.5 rounded text-xs transition-colors',
+                          currentEnvironment === env
+                            ? 'bg-blue-50 text-brand-700 font-semibold'
+                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        )}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span
+                            className={cn(
+                              'w-2 h-2 rounded-full',
+                              env === 'PRODUCTION'
+                                ? 'bg-emerald-500'
+                                : env === 'STAGING'
+                                  ? 'bg-amber-500'
+                                  : 'bg-blue-500'
+                            )}
+                          />
+                          {env}
+                        </span>
+                        {currentEnvironment === env && <CheckCircle2 size={12} />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
           ) : (
             <div className="flex justify-center">
               <span
                 className={cn(
                   'w-2.5 h-2.5 rounded-full',
-                  currentEnvironment === 'PRODUCTION' ? 'bg-emerald-500' : 'bg-amber-500'
+                  activeEnvironmentLabel === 'PRODUCTION'
+                    ? 'bg-emerald-500'
+                    : activeEnvironmentLabel === 'UNCONFIGURED'
+                      ? 'bg-slate-300'
+                      : 'bg-amber-500'
                 )}
-                title={`Environment: ${currentEnvironment}`}
+                title={`Environment: ${activeEnvironmentLabel}`}
               />
             </div>
           )}

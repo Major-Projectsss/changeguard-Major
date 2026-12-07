@@ -11,10 +11,10 @@ export const AiSettings: React.FC = () => {
   const { hasRole } = useAuth();
   const canEdit = !isLiveMode() || hasRole(['ADMIN', 'PLATFORM_ENGINEER']);
 
-  const [provider, setProvider] = useState<'ANTHROPIC' | 'OPENAI' | 'MOCK'>('ANTHROPIC');
-  const [model, setModel] = useState('claude-3-5-sonnet-latest');
-  const [temperature, setTemperature] = useState(0.2);
-  const [riskCalibrationAutoTune, setRiskCalibrationAutoTune] = useState(true);
+  const [provider, setProvider] = useState<'ANTHROPIC' | 'OPENAI' | 'MOCK'>('MOCK');
+  const [model, setModel] = useState('');
+  const [temperature, setTemperature] = useState(0);
+  const [riskCalibrationAutoTune, setRiskCalibrationAutoTune] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);

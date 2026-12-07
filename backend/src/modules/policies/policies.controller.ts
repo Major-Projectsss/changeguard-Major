@@ -77,7 +77,10 @@ export class PoliciesController {
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
-    const versions = await PoliciesService.getVersions(request.params.id);
+    const versions = await PoliciesService.getVersions(
+      request.params.id,
+      request.user!.organizationId
+    );
     return reply.status(200).send({
       data: versions,
       meta: { total: versions.length },

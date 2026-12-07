@@ -5,9 +5,13 @@ import { cn } from '../../utils/cn';
 
 interface VerificationSignalsProps {
   signals: VerificationSignal[];
+  sourceLabel?: string;
 }
 
-export const VerificationSignals: React.FC<VerificationSignalsProps> = ({ signals }) => {
+export const VerificationSignals: React.FC<VerificationSignalsProps> = ({
+  signals,
+  sourceLabel = 'Verification Signals',
+}) => {
   return (
     <div className="bg-white border border-slate-200/80 rounded-card p-5 shadow-card space-y-4">
       <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -17,10 +21,15 @@ export const VerificationSignals: React.FC<VerificationSignalsProps> = ({ signal
             Autonomous Verification Signals
           </h3>
         </div>
-        <span className="text-[11px] font-mono text-slate-400">Prometheus Telemetry Stream</span>
+        <span className="text-[11px] font-mono text-slate-400">{sourceLabel}</span>
       </div>
 
-      <div className="space-y-2.5">
+      {signals.length === 0 ? (
+        <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+          No verification signals recorded for this deployment yet.
+        </div>
+      ) : (
+        <div className="space-y-2.5">
         {signals.map(sig => {
           const isPassed = sig.status === 'PASSED';
           const isWarning = sig.status === 'WARNING';
@@ -95,7 +104,8 @@ export const VerificationSignals: React.FC<VerificationSignalsProps> = ({ signal
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
     </div>
   );
 };

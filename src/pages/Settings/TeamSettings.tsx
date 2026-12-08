@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { UserPlus, AlertCircle, CheckCircle2, RefreshCw, Trash2, X } from 'lucide-react';
+import { UserPlus, AlertCircle, CheckCircle2, RefreshCw, Trash2, X, Mail } from 'lucide-react';
 import { useTeam } from '../../hooks/useTeam';
 import { useAuth } from '../../context/AuthContext';
-import { UserRole } from '../../types/auth';
+import { User, UserRole } from '../../types/auth';
 import { ApiError } from '../../services/apiClient';
 import { Button } from '../../components/common/Button';
 import { Skeleton } from '../../components/common/Skeleton';
@@ -17,7 +17,7 @@ const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
 ];
 
 export const TeamSettings: React.FC = () => {
-  const { members, loading, error, refetch, inviteMember, updateMemberRole, removeMember } = useTeam();
+  const { members, loading, error, refetch, inviteMember, resendInvitation, updateMemberRole, removeMember } = useTeam();
   const { user: currentUser, hasRole } = useAuth();
   const isLive = isLiveMode();
   const isAdmin = !isLive || hasRole(['ADMIN']);
@@ -27,6 +27,7 @@ export const TeamSettings: React.FC = () => {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<UserRole>('DEVELOPER');
   const [submitting, setSubmitting] = useState(false);
+  const [resendingId, setResendingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -83,6 +84,28 @@ export const TeamSettings: React.FC = () => {
     } catch (err: unknown) {
       setActionError(formatErrorMessage(err, 'Failed to remove member'));
     }
+  };
+
+  const handleResend = async (member: User) => {
+    setActionError(null);
+    setSuccessMessage(null);
+    const invId = member.invitationId || member.id;
+    try {
+      setResendingId(member.id);
+      await resendInvitation(invId);
+      setSuccessMessage(`Invitation resent to ${member.email}. They have 48 hours to accept and set their password.`);
+    } catch (err: unknown) {
+      setActionError(formatErrorMessage(err, 'Failed to resend invitation'));
+    } finally {
+      setResendingId(null);
+    }
+  };
+
+  const formatDate = (iso?: string): string | null => {
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) return null;
+    return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
   };
 
   return (
@@ -230,6 +253,19 @@ export const TeamSettings: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {members.map(member => {
                 const isSelf = currentUser?.id === member.id;
+                const memberStatus = member.status || (member.isActive ? 'ACTIVE' : 'INACTIVE');
+                const isPendingOrExpired = memberStatus === 'PENDING' || memberStatus === 'EXPIRED';
+                const invitedDate = formatDate(member.invitedAt || member.createdAt);
+
+                const statusStyles =
+                  memberStatus === 'ACTIVE'
+                    ? { text: 'text-emerald-700', dot: 'bg-emerald-500' }
+                    : memberStatus === 'PENDING'
+                    ? { text: 'text-amber-700', dot: 'bg-amber-500' }
+                    : memberStatus === 'EXPIRED'
+                    ? { text: 'text-rose-700', dot: 'bg-rose-500' }
+                    : { text: 'text-slate-500', dot: 'bg-slate-400' };
+
                 return (
                   <tr key={member.id} className="hover:bg-slate-50">
                     <td className="py-3 px-4">
@@ -237,11 +273,16 @@ export const TeamSettings: React.FC = () => {
                         {member.name} {isSelf && <span className="text-[10px] font-mono text-brand-600">(you)</span>}
                       </div>
                       <div className="text-[11px] text-slate-400 font-mono">{member.email}</div>
+                      {isPendingOrExpired && invitedDate && (
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          Invited {invitedDate}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-3 font-mono text-[11px] font-medium text-slate-800">
                       <select
                         value={member.role}
-                        disabled={!isAdmin}
+                        disabled={!isAdmin || memberStatus === 'EXPIRED'}
                         onChange={e => handleRoleChange(member.id, e.target.value as UserRole)}
                         className="bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none disabled:opacity-60"
                       >
@@ -253,22 +294,36 @@ export const TeamSettings: React.FC = () => {
                       </select>
                     </td>
                     <td className="py-3 px-3">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 font-medium">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        {member.isActive ? 'ACTIVE' : 'INACTIVE'}
+                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-mono font-medium ${statusStyles.text}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${statusStyles.dot}`} />
+                        {memberStatus}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        disabled={!isAdmin || isSelf}
-                        onClick={() => handleRemove(member.id)}
-                        icon={<Trash2 size={12} />}
-                        className="text-rose-600 hover:bg-rose-50"
-                      >
-                        Remove
-                      </Button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {isLive && isPendingOrExpired && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={!isAdmin || resendingId === member.id}
+                            loading={resendingId === member.id}
+                            onClick={() => handleResend(member)}
+                            icon={<Mail size={12} />}
+                          >
+                            Resend
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          disabled={!isAdmin || isSelf}
+                          onClick={() => handleRemove(member.id)}
+                          icon={<Trash2 size={12} />}
+                          className="text-rose-600 hover:bg-rose-50"
+                        >
+                          {isPendingOrExpired ? 'Revoke' : 'Remove'}
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 );

@@ -1238,7 +1238,7 @@ class Database {
   }
 
   public isUsingMongo(): boolean {
-    return isMongoConnected() || this.isMongoAvailable;
+    return isMongoConnected();
   }
 
   public isUsingPostgres(): boolean {
@@ -1248,6 +1248,9 @@ class Database {
   private async syncMongoSeed(force = false): Promise<void> {
     if (!config.enableDemoSeed && !force) {
       return;
+    }
+    if (this.users.length === 0 && this.organizations.length === 0) {
+      this.initDefaultSeed();
     }
     try {
       const changesCol = getChangesCollection();
@@ -1303,9 +1306,25 @@ class Database {
           { upsert: true }
         );
       }
-      if (userCol && ((await userCol.countDocuments({ organization_id: 'org-acme-primary-01' })) === 0 || force)) {
-        for (const u of this.users) {
-          await userCol.replaceOne({ id: u.id } as any, u as any, { upsert: true });
+      if (userCol) {
+        const demoUsers = this.users.filter((u) => u.organization_id === 'org-acme-primary-01');
+        for (const u of demoUsers) {
+          const normalizedEmail = u.email.trim().toLowerCase();
+          const existing = await userCol.findOne({
+            $or: [
+              { id: u.id },
+              { email: { $regex: `^${escapeRegex(normalizedEmail)}$`, $options: 'i' } },
+            ],
+          });
+          if (!existing) {
+            await userCol.insertOne({ ...u, email: normalizedEmail } as any);
+          } else if (force) {
+            const { id: _ignored, ...rest } = u;
+            await userCol.updateOne(
+              { id: existing.id } as any,
+              { $set: { ...rest, email: normalizedEmail } }
+            );
+          }
         }
       }
       if (keyCol && (await keyCol.countDocuments({ organization_id: 'org-acme-primary-01' })) === 0) {
@@ -1337,7 +1356,7 @@ class Database {
     }
     return (
       this.users.find(
-        (u) => u.email.toLowerCase() === normalized && (includeInactive || u.is_active)
+        (u) => u.email.trim().toLowerCase() === normalized && (includeInactive || u.is_active)
       ) || null
     );
   }
@@ -1367,18 +1386,37 @@ class Database {
   }
 
   public async createUser(data: Omit<DbUser, 'id' | 'created_at' | 'updated_at'>): Promise<DbUser> {
+    const normalizedEmail = data.email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      throw AppError.badRequest('Email is required to create user');
+    }
+
+    const existingInMemory = this.users.find(
+      (u) => u.email.trim().toLowerCase() === normalizedEmail
+    );
+    if (existingInMemory && !isMongoConnected()) {
+      throw AppError.conflict(`An account with email ${normalizedEmail} already exists`);
+    }
+
     const now = new Date().toISOString();
     const newUser: DbUser = {
       ...data,
+      email: normalizedEmail,
       id: `usr-${crypto.randomUUID()}`,
       created_at: now,
       updated_at: now,
     };
     if (isMongoConnected()) {
-      try {
-        await getUsersCollection()?.insertOne({ ...newUser } as any);
-      } catch (err) {
-        console.warn('[DB/Mongo] createUser error:', (err as Error).message);
+      const col = getUsersCollection();
+      if (col) {
+        try {
+          await col.insertOne({ ...newUser } as any);
+        } catch (err: any) {
+          if (err?.code === 11000) {
+            throw AppError.conflict(`An account with email ${normalizedEmail} already exists`);
+          }
+          throw err;
+        }
       }
     }
     this.users.push(newUser);
@@ -1457,8 +1495,50 @@ class Database {
     }
     return this.invitations
       .filter((inv) => inv.organization_id === normalizedOrgId)
+      .slice()
+      .reverse()
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .map((inv) => ({ ...inv }));
+  }
+
+  public async updateInvitationRole(
+    id: string,
+    role: DbUser['role'],
+    organizationId: string
+  ): Promise<DbInvitation | null> {
+    if (!id || !organizationId?.trim()) return null;
+    const normalizedOrgId = organizationId.trim();
+    const now = new Date().toISOString();
+
+    if (isMongoConnected()) {
+      const collection = getInvitationsCollection();
+      if (!collection) {
+        throw new Error('Invitation collection is unavailable');
+      }
+      const updatedDoc = await collection.findOneAndUpdate(
+        { id, organization_id: normalizedOrgId, status: 'PENDING' },
+        { $set: { role, updated_at: now } },
+        { returnDocument: 'after' }
+      );
+      if (!updatedDoc) return null;
+      const cleaned = cleanMongoDoc<DbInvitation>(updatedDoc);
+      const memIdx = this.invitations.findIndex((inv) => inv.id === id);
+      if (memIdx >= 0) {
+        this.invitations[memIdx] = cleaned;
+      }
+      return cleaned;
+    }
+
+    const idx = this.invitations.findIndex(
+      (inv) => inv.id === id && inv.organization_id === normalizedOrgId && inv.status === 'PENDING'
+    );
+    if (idx < 0) return null;
+    this.invitations[idx] = {
+      ...this.invitations[idx],
+      role,
+      updated_at: now,
+    };
+    return { ...this.invitations[idx] };
   }
 
   public async updateInvitationStatus(
@@ -1515,7 +1595,7 @@ class Database {
         {
           organization_id: normalizedOrgId,
           email: { $regex: `^${escapeRegex(normalizedEmail)}$`, $options: 'i' },
-          status: 'PENDING',
+          status: { $in: ['PENDING', 'EXPIRED'] },
         },
         {
           $set: {
@@ -1532,7 +1612,7 @@ class Database {
       if (
         inv.organization_id === normalizedOrgId &&
         inv.email.toLowerCase() === normalizedEmail &&
-        inv.status === 'PENDING'
+        (inv.status === 'PENDING' || inv.status === 'EXPIRED')
       ) {
         this.invitations[i] = {
           ...inv,

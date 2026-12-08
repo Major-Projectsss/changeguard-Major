@@ -73,6 +73,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       })
       .catch(err => {
         if (!isMounted) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+          apiClient.setToken(null);
+          setToken(null);
+          setUser(null);
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem('cg_user');
+          }
+        }
         console.warn('[AuthContext] Session verification notice:', (err as Error).message);
       })
       .finally(() => {
@@ -89,7 +97,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setIsLoading(true);
 
     try {
-      const res = await apiClient.post<LoginResult>('/auth/login', { email, password });
+      const normalizedEmail = email.trim();
+      const res = await apiClient.post<LoginResult>('/auth/login', {
+        email: normalizedEmail,
+        password,
+      });
 
       if (!res.token || !res.user) {
         throw new Error('Invalid authentication response from server.');
@@ -107,7 +119,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err) {
       let msg = 'Failed to sign in. Please verify your credentials.';
       if (err instanceof ApiError) {
-        msg = err.message;
+        msg =
+          Array.isArray(err.details) && err.details.length > 0
+            ? `${err.message}: ${err.details.join(', ')}`
+            : err.message;
       } else if (err instanceof Error) {
         msg = err.message;
       }

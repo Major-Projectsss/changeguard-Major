@@ -1,5 +1,7 @@
 export type UserRole = 'ADMIN' | 'PLATFORM_ENGINEER' | 'SRE' | 'DEVELOPER' | 'APPROVER';
 
+export type MemberStatus = 'ACTIVE' | 'INACTIVE' | 'PENDING' | 'EXPIRED';
+
 export interface User {
   id: string;
   organizationId: string;
@@ -7,6 +9,10 @@ export interface User {
   email: string;
   role: UserRole;
   isActive: boolean;
+  status?: MemberStatus;
+  invitationId?: string;
+  invitedAt?: string;
+  expiresAt?: string;
   createdAt: string;
   updatedAt: string;
 }

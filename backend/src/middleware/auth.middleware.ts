@@ -99,9 +99,17 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
       name: string;
     }>();
 
+    if (!decoded?.userId || typeof decoded.userId !== 'string') {
+      throw new AppError(401, 'INVALID_TOKEN', 'Session token payload is invalid');
+    }
+
     const user = await db.findUserById(decoded.userId);
     if (!user || !user.is_active) {
       throw new AppError(401, 'UNAUTHORIZED', 'User not found or account deactivated');
+    }
+
+    if (decoded.organizationId && decoded.organizationId !== user.organization_id) {
+      throw new AppError(401, 'INVALID_TOKEN', 'Session token organization mismatch');
     }
 
     request.user = {

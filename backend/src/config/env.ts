@@ -4,19 +4,34 @@ import dotenv from 'dotenv';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const isNodeTestRunner =
+  process.execArgv.includes('--test') ||
+  process.argv.some((arg) => arg.includes('.test.'));
+
+const preDotenvNodeEnv = process.env.NODE_ENV;
+const preDotenvTestRuntime =
+  process.env.CG_TEST_MODE === 'true' ||
+  preDotenvNodeEnv === 'test' ||
+  isNodeTestRunner;
+const hadExplicitDemoSeed = Object.prototype.hasOwnProperty.call(
+  process.env,
+  'ENABLE_DEMO_SEED'
+);
+
 // Works both from backend/src/config (tsx) and backend/dist/config (compiled JS)
 const backendEnvPath = path.resolve(__dirname, '../../.env');
 dotenv.config({ path: backendEnvPath });
+
+// Prevent development .env ENABLE_DEMO_SEED from leaking into isolated tests or explicit production runs
+if ((preDotenvTestRuntime || preDotenvNodeEnv === 'production') && !hadExplicitDemoSeed) {
+  delete process.env.ENABLE_DEMO_SEED;
+}
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
-
-const isNodeTestRunner =
-  process.execArgv.includes('--test') ||
-  process.argv.some((arg) => arg.includes('.test.'));
 
 const isTestRuntime =
   process.env.CG_TEST_MODE === 'true' ||

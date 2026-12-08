@@ -42,12 +42,21 @@ export function useTeam() {
 
   const inviteMember = useCallback(async (payload: InviteMemberPayload): Promise<InvitationSummary | User> => {
     const result = await teamService.inviteMember(payload);
-    // In live mode, invitations are pending until the invitee sets a password and accepts.
-    if (!isLiveMode() && 'isActive' in result) {
+    if (isLiveMode()) {
+      await fetchMembers();
+    } else if ('isActive' in result) {
       setMembers(prev => [...prev, result]);
     }
     return result;
-  }, []);
+  }, [fetchMembers]);
+
+  const resendInvitation = useCallback(async (invitationId: string): Promise<InvitationSummary> => {
+    const result = await teamService.resendInvitation(invitationId);
+    if (isLiveMode()) {
+      await fetchMembers();
+    }
+    return result;
+  }, [fetchMembers]);
 
   const updateMemberRole = useCallback(async (userId: string, role: UserRole): Promise<User> => {
     const updated = await teamService.updateMemberRole(userId, role);
@@ -66,6 +75,7 @@ export function useTeam() {
     error,
     refetch: fetchMembers,
     inviteMember,
+    resendInvitation,
     updateMemberRole,
     removeMember,
   };

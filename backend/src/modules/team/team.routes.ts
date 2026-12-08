@@ -16,6 +16,14 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
     TeamController.listMembers
   );
 
+  fastify.get(
+    '/api/v1/team/validate-invitation',
+    {
+      preHandler: [validateQuery(TeamValidator.validateTokenQuery)],
+    },
+    TeamController.validateInvitation as any
+  );
+
   fastify.post(
     '/api/v1/team/accept-invitation',
     {
@@ -34,6 +42,14 @@ export const teamRoutes: FastifyPluginAsync = async (fastify) => {
       ],
     },
     TeamController.inviteMember as any
+  );
+
+  fastify.post(
+    '/api/v1/team/invitations/:invitationId/resend',
+    {
+      preHandler: [authenticate, requireRole(['ADMIN'])],
+    },
+    TeamController.resendInvitation as any
   );
 
   fastify.patch(

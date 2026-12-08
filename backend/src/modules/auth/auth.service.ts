@@ -13,17 +13,17 @@ export class AuthService {
   ): Promise<LoginResult> {
     const { email, password, ssoToken } = body;
 
-    if (!email) {
+    if (!email || !email.trim()) {
       throw AppError.badRequest('Email is required for authentication');
     }
 
     const user = await db.findUserByEmail(email);
-    if (!user) {
+    if (!user || !user.is_active) {
       throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
     }
 
     if (ssoToken) {
-      if (user.sso_subject !== ssoToken) {
+      if (!user.sso_subject || user.sso_subject !== ssoToken) {
         throw new AppError(401, 'INVALID_SSO_TOKEN', 'SSO assertion verification failed');
       }
     } else {

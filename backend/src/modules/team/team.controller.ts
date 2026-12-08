@@ -37,6 +37,23 @@ export class TeamController {
     });
   }
 
+  public static async resendInvitation(
+    request: FastifyRequest<{ Params: { invitationId: string } }>,
+    reply: FastifyReply
+  ) {
+    const invitation = await TeamService.resendInvitation(
+      request.user!.organizationId,
+      request.params.invitationId,
+      request.user!.id
+    );
+
+    return reply.status(200).send({
+      success: true,
+      message: 'Invitation resent successfully',
+      data: invitation,
+    });
+  }
+
   public static async validateInvitation(
     request: FastifyRequest<{ Querystring: ValidateInvitationQuery }>,
     reply: FastifyReply

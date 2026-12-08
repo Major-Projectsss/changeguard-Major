@@ -39,6 +39,7 @@ function toTeamMember(u: DbUser): TeamMember {
     email: u.email,
     role: u.role,
     isActive: u.is_active,
+    status: u.is_active ? 'ACTIVE' : 'INACTIVE',
     createdAt: u.created_at,
     updatedAt: u.updated_at,
   };
@@ -48,8 +49,81 @@ export class TeamService {
   public static async listMembers(
     organizationId: string
   ): Promise<TeamMember[]> {
-    const users = await TeamRepository.listByOrg(organizationId);
-    return users.map(toTeamMember);
+    const [users, invitations] = await Promise.all([
+      TeamRepository.listByOrg(organizationId),
+      TeamRepository.listInvitationsByOrg(organizationId),
+    ]);
+
+    const members: TeamMember[] = users.map(toTeamMember);
+    const memberByEmail = new Map<string, TeamMember>();
+    for (const member of members) {
+      memberByEmail.set(member.email.trim().toLowerCase(), member);
+    }
+
+    const pendingByEmail = new Map<string, TeamMember>();
+    const nowMs = Date.now();
+
+    for (const inv of invitations) {
+      if (inv.status === 'ACCEPTED' || inv.status === 'REVOKED') {
+        continue;
+      }
+      const normalizedEmail = inv.email.trim().toLowerCase();
+      if (!normalizedEmail) continue;
+
+      const isExpired =
+        inv.status === 'EXPIRED' || new Date(inv.expires_at).getTime() <= nowMs;
+      const invStatus = isExpired ? 'EXPIRED' : 'PENDING';
+
+      const existingMember = memberByEmail.get(normalizedEmail);
+      if (existingMember) {
+        if (!existingMember.isActive && existingMember.status !== 'PENDING') {
+          existingMember.status = invStatus;
+          existingMember.invitationId = inv.id;
+          existingMember.invitedAt = inv.created_at;
+          existingMember.expiresAt = inv.expires_at;
+        }
+        continue;
+      }
+
+      const existingPending = pendingByEmail.get(normalizedEmail);
+      if (existingPending) {
+        if (existingPending.status === 'EXPIRED' && invStatus === 'PENDING') {
+          pendingByEmail.set(normalizedEmail, {
+            id: inv.id,
+            organizationId: inv.organization_id,
+            name: inv.name,
+            email: inv.email,
+            role: inv.role,
+            isActive: false,
+            status: invStatus,
+            invitationId: inv.id,
+            invitedAt: inv.created_at,
+            expiresAt: inv.expires_at,
+            createdAt: inv.created_at,
+            updatedAt: inv.updated_at,
+          });
+        }
+        continue;
+      }
+
+      const pendingMember: TeamMember = {
+        id: inv.id,
+        organizationId: inv.organization_id,
+        name: inv.name,
+        email: inv.email,
+        role: inv.role,
+        isActive: false,
+        status: invStatus,
+        invitationId: inv.id,
+        invitedAt: inv.created_at,
+        expiresAt: inv.expires_at,
+        createdAt: inv.created_at,
+        updatedAt: inv.updated_at,
+      };
+      pendingByEmail.set(normalizedEmail, pendingMember);
+    }
+
+    return [...members, ...pendingByEmail.values()];
   }
 
   public static async inviteMember(
@@ -166,6 +240,43 @@ export class TeamService {
       status: invitation.status,
       expiresAt: invitation.expires_at,
     };
+  }
+
+  public static async resendInvitation(
+    organizationId: string,
+    invitationId: string,
+    invitedBy: string
+  ): Promise<InvitationSummary> {
+    const inv = await TeamRepository.findInvitationById(invitationId);
+    if (!inv || inv.organization_id !== organizationId) {
+      throw AppError.notFound(`Invitation ${invitationId}`);
+    }
+
+    if (inv.status === 'ACCEPTED') {
+      throw new AppError(
+        409,
+        ErrorCodes.INVITATION_ALREADY_ACCEPTED,
+        'This invitation has already been accepted'
+      );
+    }
+
+    if (inv.status === 'REVOKED') {
+      throw new AppError(
+        410,
+        ErrorCodes.INVITATION_REVOKED,
+        'This invitation has been revoked'
+      );
+    }
+
+    return this.inviteMember(
+      organizationId,
+      {
+        email: inv.email,
+        name: inv.name,
+        role: inv.role,
+      },
+      invitedBy
+    );
   }
 
   public static async validateInvitation(rawToken: string): Promise<ValidateInvitationResult> {
@@ -340,11 +451,35 @@ export class TeamService {
       organizationId
     );
 
-    if (!updated) {
-      throw AppError.notFound(`User ${userId}`);
+    if (updated) {
+      return toTeamMember(updated);
     }
 
-    return toTeamMember(updated);
+    if (organizationId) {
+      const updatedInv = await TeamRepository.updateInvitationRole(
+        userId,
+        role,
+        organizationId
+      );
+      if (updatedInv) {
+        return {
+          id: updatedInv.id,
+          organizationId: updatedInv.organization_id,
+          name: updatedInv.name,
+          email: updatedInv.email,
+          role: updatedInv.role,
+          isActive: false,
+          status: 'PENDING',
+          invitationId: updatedInv.id,
+          invitedAt: updatedInv.created_at,
+          expiresAt: updatedInv.expires_at,
+          createdAt: updatedInv.created_at,
+          updatedAt: updatedInv.updated_at,
+        };
+      }
+    }
+
+    throw AppError.notFound(`User ${userId}`);
   }
 
   public static async removeMember(
@@ -363,8 +498,22 @@ export class TeamService {
       organizationId
     );
 
-    if (!deleted) {
-      throw AppError.notFound(`User ${userId}`);
+    if (deleted) {
+      return;
     }
+
+    if (organizationId) {
+      const inv = await TeamRepository.findInvitationById(userId);
+      if (
+        inv &&
+        inv.organization_id === organizationId &&
+        (inv.status === 'PENDING' || inv.status === 'EXPIRED')
+      ) {
+        await TeamRepository.updateInvitationStatus(inv.id, 'REVOKED');
+        return;
+      }
+    }
+
+    throw AppError.notFound(`User ${userId}`);
   }
 }

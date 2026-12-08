@@ -129,6 +129,12 @@ class TeamService {
     return apiClient.post<User>('/team/accept-invitation', payload);
   }
 
+  async resendInvitation(invitationId: string): Promise<InvitationSummary> {
+    return apiClient.post<InvitationSummary>(
+      `/team/invitations/${encodeURIComponent(invitationId)}/resend`
+    );
+  }
+
   async updateMemberRole(userId: string, role: UserRole): Promise<User> {
     if (isLiveMode()) {
       return apiClient.patch<User>(`/team/${encodeURIComponent(userId)}`, { role });

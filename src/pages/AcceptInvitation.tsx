@@ -162,6 +162,8 @@ export const AcceptInvitation: React.FC = () => {
                       ? 'Invitation Already Accepted'
                       : validation?.status === 'REVOKED'
                       ? 'Invitation Revoked'
+                      : validation?.status === 'UNUSABLE'
+                      ? 'Invitation Unavailable'
                       : 'Invalid Invitation'}
                   </p>
                   <p>{validationError || validation?.message || 'This invitation cannot be used.'}</p>

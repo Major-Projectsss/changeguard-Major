@@ -45,6 +45,14 @@ export class TeamRepository {
     return db.updateInvitationStatus(id, status);
   }
 
+  public static async updateInvitationRole(
+    id: string,
+    role: DbUser['role'],
+    organizationId: string
+  ): Promise<DbInvitation | null> {
+    return db.updateInvitationRole(id, role, organizationId);
+  }
+
   public static async revokePendingInvitations(organizationId: string, email: string): Promise<number> {
     return db.revokePendingInvitations(organizationId, email);
   }

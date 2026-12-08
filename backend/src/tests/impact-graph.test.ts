@@ -77,6 +77,59 @@ describe('Impact Graph & Service Dependency Endpoints', () => {
     assert.equal(graph.metrics.totalServices, 0);
   });
 
+  it('registers a service under the authenticated organization only', async () => {
+    const serviceId = 'test-service-registration-01';
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/services',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: {
+        id: serviceId,
+        organizationId: 'attacker-org',
+        name: 'Test Registered Service',
+        slug: serviceId,
+        description: 'Registration regression test',
+        tier: 'TIER_2',
+        owner: { team: 'Engineering', lead: 'Test', slackChannel: '' },
+        repository: 'test-org/test-repo',
+        environment: 'DEVELOPMENT',
+        health: 'HEALTHY',
+        currentRisk: 'LOW',
+        riskScore: 10,
+        uptimePercentage: 99,
+        deploymentsCount: 0,
+        activeDeploymentsCount: 0,
+        incidentsCount: 0,
+        lastDeploymentAt: '',
+        lastDeploymentVersion: '',
+        telemetry: {
+          errorRate: 0,
+          p95Latency: 0,
+          requestsPerSecond: 0,
+          cpuPercentage: 0,
+          memoryPercentage: 0,
+        },
+        dependencies: [],
+        dependents: [],
+        tags: [],
+      },
+    });
+
+    assert.equal(res.statusCode, 201);
+    assert.notEqual(res.json().data.organizationId, 'attacker-org');
+
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/services',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+
+    assert.ok(
+      listRes.json().data.some((service: any) => service.id === serviceId)
+    );
+  });
+
   it('4. BlastRadiusAnalyzer returns zeroed counts and zero fabricated users when no matching service or dependency exists', () => {
     const services = new Map<string, ServiceNode>();
     const dependencies: DependencyEdge[] = [];

@@ -64,4 +64,18 @@ export class ServicesService {
       telemetrySource: livePrometheusCount > 0 ? 'LIVE_PROMETHEUS' : 'UNAVAILABLE_UNCONFIGURED',
     };
   }
+  public static async registerService(
+    service: ServiceRecord
+  ): Promise<ServiceRecord> {
+    const existing = await ServicesRepository.findById(
+      service.id,
+      service.organizationId
+    );
+
+    if (existing) {
+      throw AppError.conflict('Service already registered');
+    }
+
+    return ServicesRepository.upsert(service);
+  }
 }

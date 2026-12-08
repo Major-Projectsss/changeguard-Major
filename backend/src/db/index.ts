@@ -17,6 +17,7 @@ import {
   getPoliciesCollection,
   getChangesCollection,
   getIntegrationsCollection,
+  getDependencyDiscoveriesCollection,
   getSettingsCollection,
   getApiKeysCollection,
   getWebhookDeliveriesCollection,
@@ -51,6 +52,10 @@ import {
   GitHubRepositoryMapping,
   WebhookDeliveryRecord,
 } from '../types/shared.js';
+import {
+  DependencyDiscoveryRecord,
+  DependencyEvidence,
+} from '../modules/dependency-discovery/dependency-discovery.types.js';
 
 function cleanMongoDoc<T>(doc: any): T {
   if (!doc) return doc;
@@ -299,6 +304,7 @@ class Database {
   public changes: DbChange[] = [];
   public services: Map<string, ServiceNode> = new Map();
   public dependencies: DependencyEdge[] = [];
+  public dependencyDiscoveries: DependencyDiscoveryRecord[] = [];
   public history: HistoricalRecord[] = [];
   public policies: Policy[] = [];
   public policyVersions: PolicyVersion[] = [];
@@ -328,6 +334,7 @@ class Database {
     this.changes = [];
     this.services = new Map();
     this.dependencies = [];
+    this.dependencyDiscoveries = [];
     this.history = [];
     this.policies = [];
     this.policyVersions = [];
@@ -1762,7 +1769,7 @@ class Database {
                 { id: invitation.id },
                 { $set: { status: 'PENDING', updated_at: now }, $unset: { accepted_at: '' } }
               )
-              .catch(() => {});
+              .catch(() => { });
           }
           throw err;
         }
@@ -1786,7 +1793,7 @@ class Database {
           if (err instanceof AppError && err.code === ErrorCodes.INVITATION_EXPIRED) {
             await invCol
               .updateOne({ token_hash: tokenHash, status: 'PENDING' }, { $set: { status: 'EXPIRED', updated_at: now } })
-              .catch(() => {});
+              .catch(() => { });
           }
           throw err;
         } finally {
@@ -3280,7 +3287,12 @@ class Database {
   }
 
   public async upsertService(service: Service): Promise<Service> {
-    const idx = this.fullServices.findIndex((s) => s.id === service.id);
+    const idx = this.fullServices.findIndex(
+      (s) =>
+        s.id === service.id &&
+        s.organizationId === service.organizationId
+    );
+
     if (idx >= 0) {
       this.fullServices[idx] = service;
     } else {
@@ -3289,9 +3301,17 @@ class Database {
 
     if (isMongoConnected()) {
       try {
-        await getServicesCollection()?.replaceOne({ id: service.id }, service as any, { upsert: true });
+        await getServicesCollection()?.replaceOne(
+          {
+            id: service.id,
+            organizationId: service.organizationId,
+          },
+          service as any,
+          { upsert: true }
+        );
       } catch (err) {
         console.warn('[DB/Mongo] upsertService error:', (err as Error).message);
+        throw err;
       }
     }
 
@@ -3694,6 +3714,221 @@ class Database {
       rating,
       periodDays: safePeriodDays,
     };
+  }
+
+
+  public async upsertDependencyDiscovery(
+    record: DependencyDiscoveryRecord
+  ): Promise<DependencyDiscoveryRecord> {
+    const organizationId = record.organizationId?.trim();
+    const fingerprint = record.fingerprint?.trim();
+    const serviceId = record.serviceId?.trim();
+
+    if (!organizationId || !fingerprint || !serviceId) {
+      throw new Error(
+        'organizationId, serviceId and fingerprint are required'
+      );
+    }
+
+    const now = new Date().toISOString();
+
+    const mergeEvidence = (
+      existing: DependencyEvidence[],
+      incoming: DependencyEvidence[]
+    ): DependencyEvidence[] => {
+      const merged = new Map<string, DependencyEvidence>();
+
+      for (const item of [...existing, ...incoming]) {
+        const key = JSON.stringify({
+          evidenceType: item.evidenceType,
+          sourceFile: item.sourceFile,
+          observedValue: item.observedValue,
+          classification: item.classification,
+          details: item.details
+            ? Object.fromEntries(
+              Object.entries(item.details).sort(([a], [b]) =>
+                a.localeCompare(b)
+              )
+            )
+            : undefined,
+        });
+
+        merged.set(key, item);
+      }
+
+      return Array.from(merged.values());
+    };
+
+    if (isMongoConnected()) {
+      const collection = getDependencyDiscoveriesCollection();
+
+      if (!collection) {
+        throw new Error('Dependency discovery collection unavailable');
+      }
+
+      const update = {
+        $set: {
+          serviceId,
+          repositoryPath: record.repositoryPath,
+          sourceFile: record.sourceFile,
+          target: record.target,
+          dependencyKind: record.dependencyKind,
+          lastSeenAt: now,
+        },
+        $setOnInsert: {
+          id: record.id,
+          organizationId,
+          fingerprint,
+          reviewStatus: 'PENDING' as const,
+          firstSeenAt: record.firstSeenAt || now,
+        },
+        $addToSet: {
+          evidence: {
+            $each: record.evidence || [],
+          },
+        },
+      };
+
+      try {
+        await collection.updateOne(
+          { organizationId, fingerprint },
+          update,
+          { upsert: true }
+        );
+      } catch (error) {
+        // Another concurrent scan may have inserted this fingerprint first.
+        const mongoError = error as { code?: number };
+
+        if (mongoError.code !== 11000) {
+          throw error;
+        }
+
+        await collection.updateOne(
+          { organizationId, fingerprint },
+          update,
+          { upsert: false }
+        );
+      }
+
+      const saved = await collection.findOne({
+        organizationId,
+        fingerprint,
+      });
+
+      if (!saved) {
+        throw new Error('Dependency discovery record could not be retrieved after upsert');
+      }
+
+      return cleanMongoDoc<DependencyDiscoveryRecord>(saved);
+    }
+
+    const index = this.dependencyDiscoveries.findIndex(
+      (item) =>
+        item.organizationId === organizationId &&
+        item.fingerprint === fingerprint
+    );
+
+    if (index >= 0) {
+      const existing = this.dependencyDiscoveries[index];
+
+      const updated: DependencyDiscoveryRecord = {
+        ...record,
+        id: existing.id,
+        organizationId,
+        fingerprint,
+        evidence: mergeEvidence(
+          existing.evidence || [],
+          record.evidence || []
+        ),
+        reviewStatus: existing.reviewStatus,
+        firstSeenAt: existing.firstSeenAt,
+        lastSeenAt: now,
+        reviewedAt: existing.reviewedAt,
+        reviewedBy: existing.reviewedBy,
+      };
+
+      this.dependencyDiscoveries[index] = updated;
+      return updated;
+    }
+
+    const created: DependencyDiscoveryRecord = {
+      ...record,
+      organizationId,
+      fingerprint,
+      firstSeenAt: record.firstSeenAt || now,
+      lastSeenAt: now,
+    };
+
+    this.dependencyDiscoveries.push(created);
+    return created;
+  }
+
+  public async listDependencyDiscoveries(
+    orgId: string,
+    filters?: {
+      serviceId?: string;
+      reviewStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+    }
+  ): Promise<DependencyDiscoveryRecord[]> {
+    if (!orgId?.trim()) return [];
+
+    const organizationId = orgId.trim();
+    const query: Record<string, string> = { organizationId };
+
+    if (filters?.serviceId) query.serviceId = filters.serviceId;
+    if (filters?.reviewStatus) query.reviewStatus = filters.reviewStatus;
+
+    if (isMongoConnected()) {
+      const collection = getDependencyDiscoveriesCollection();
+      if (!collection) {
+        throw new Error('Dependency discovery collection unavailable');
+      }
+
+      const docs = await collection.find(query).sort({ lastSeenAt: -1 }).toArray();
+      return cleanMongoDocs<DependencyDiscoveryRecord>(docs);
+    }
+
+    return this.dependencyDiscoveries
+      .filter(
+        (item) =>
+          item.organizationId === organizationId &&
+          (!filters?.serviceId || item.serviceId === filters.serviceId) &&
+          (!filters?.reviewStatus || item.reviewStatus === filters.reviewStatus)
+      )
+      .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+  }
+
+  public async getDependencyDiscoveryById(
+    id: string,
+    orgId: string
+  ): Promise<DependencyDiscoveryRecord | null> {
+    if (!id?.trim() || !orgId?.trim()) return null;
+
+    const organizationId = orgId.trim();
+
+    if (isMongoConnected()) {
+      const collection = getDependencyDiscoveriesCollection();
+      if (!collection) {
+        throw new Error('Dependency discovery collection unavailable');
+      }
+
+      const doc = await collection.findOne({
+        id: id.trim(),
+        organizationId,
+      });
+
+      return doc
+        ? cleanMongoDoc<DependencyDiscoveryRecord>(doc)
+        : null;
+    }
+
+    return (
+      this.dependencyDiscoveries.find(
+        (item) =>
+          item.id === id.trim() &&
+          item.organizationId === organizationId
+      ) || null
+    );
   }
 
   public async getRiskCalibration(orgId: string): Promise<RiskCalibrationPoint[]> {

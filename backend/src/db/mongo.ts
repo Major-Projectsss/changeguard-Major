@@ -21,6 +21,7 @@ import type {
   DbOrganization,
   DbInvitation,
 } from './index.js';
+import type { DependencyDiscoveryRecord } from '../modules/dependency-discovery/dependency-discovery.types.js';
 
 let client: MongoClient | null = null;
 let db: Db | null = null;
@@ -200,11 +201,27 @@ async function initializeIndexes(database: Db): Promise<void> {
       { key: { id: 1 }, unique: true, name: 'idx_policy_eval_id' },
       { key: { organizationId: 1, changeId: 1, evaluatedAt: -1 }, name: 'idx_policy_eval_org_change' },
     ]);
+
+    // 15. Dependency Discovery (tenant isolation, idempotency and review)
+    await database.collection('dependency_discoveries').createIndexes([
+      {
+        key: { organizationId: 1, fingerprint: 1 },
+        unique: true,
+        name: 'idx_dependency_discovery_org_fingerprint',
+      },
+      {
+        key: { organizationId: 1, serviceId: 1, reviewStatus: 1 },
+        name: 'idx_dependency_discovery_org_service_review',
+      },
+      {
+        key: { organizationId: 1, lastSeenAt: -1 },
+        name: 'idx_dependency_discovery_org_last_seen',
+      },
+    ]);
   } catch (err) {
     console.warn('[MongoDB] Index creation warning:', sanitizeMongoErrorMessage(err));
   }
 }
-
 export function isMongoConnected(): boolean {
   return isConnected && db !== null;
 }
@@ -234,6 +251,9 @@ export async function closeMongo(): Promise<void> {
 // Typed Collection Accessors
 export function getAuditCollection(): Collection<AuditEvent> | null {
   return db ? db.collection<AuditEvent>('audit_logs') : null;
+}
+export function getDependencyDiscoveriesCollection(): Collection<DependencyDiscoveryRecord> | null {
+  return db ? db.collection<DependencyDiscoveryRecord>('dependency_discoveries') : null;
 }
 
 export function getIncidentsCollection(): Collection<Incident> | null {

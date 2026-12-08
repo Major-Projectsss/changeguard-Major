@@ -11,4 +11,14 @@ export const serviceRoutes: FastifyPluginAsync = async (fastify) => {
     { preHandler: [authenticate, requireRole(['ADMIN', 'PLATFORM_ENGINEER', 'SRE'])] },
     ServicesController.syncServices
   );
+  fastify.post(
+    '/api/v1/services',
+    {
+      preHandler: [
+        authenticate,
+        requireRole(['ADMIN', 'PLATFORM_ENGINEER', 'SRE']),
+      ],
+    },
+    ServicesController.registerService as any
+  );
 };

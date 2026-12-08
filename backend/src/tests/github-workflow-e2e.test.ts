@@ -22,13 +22,50 @@ import {
   getUsersCollection,
   getWebhookDeliveriesCollection,
 } from '../db/mongo.js';
-import { GitHubAppClient } from '../services/githubAppClient.js';
+import {
+  GitHubAppClient,
+  parseGitHubPatchToDiffFile,
+} from '../services/githubAppClient.js';
 import { PolicyEngine } from '../services/policyEngine.js';
 import {
   RiskScoringEngine,
   isSecuritySensitiveChange,
 } from '../services/riskScorer.js';
 import { prometheusClient } from '../services/prometheusClient.js';
+
+describe('GitHub PR file security annotation regression', () => {
+  it('does not flag a deleted private key as an active security modification', () => {
+    const result = parseGitHubPatchToDiffFile({
+      filename: 'backend/secrets/github-app-private-key.pem',
+      status: 'removed',
+      additions: 0,
+      deletions: 27,
+      changes: 27,
+    });
+
+    assert.equal(result.status, 'DELETED');
+    assert.equal(
+      result.riskHighlights.includes('Security/Auth sensitive path modified'),
+      false
+    );
+  });
+
+  it('still flags an actively modified authentication file', () => {
+    const result = parseGitHubPatchToDiffFile({
+      filename: 'backend/src/auth/auth.service.ts',
+      status: 'modified',
+      additions: 5,
+      deletions: 2,
+      changes: 7,
+    });
+
+    assert.equal(result.status, 'MODIFIED');
+    assert.equal(
+      result.riskHighlights.includes('Security/Auth sensitive path modified'),
+      true
+    );
+  });
+});
 
 describe('End-to-End GitHub App, MongoDB Persistence, Risk, Policy, Deployment & Telemetry Verification', () => {
   let app: FastifyInstance;

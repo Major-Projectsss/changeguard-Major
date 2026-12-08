@@ -20,6 +20,30 @@ export class ChangesValidator {
     if (!body.files || !Array.isArray(body.files)) {
       errors.push('Files array is required');
     }
+    if (Array.isArray(body.files)) {
+      const validStatuses = [
+        'added',
+        'removed',
+        'modified',
+        'renamed',
+        'copied',
+        'changed',
+        'unchanged',
+      ];
+
+      body.files.forEach((file, index) => {
+        if (!file || typeof file.filename !== 'string' || !file.filename.trim()) {
+          errors.push(`File at index ${index} must have a filename`);
+        }
+
+        if (
+          file?.status !== undefined &&
+          !validStatuses.includes(file.status)
+        ) {
+          errors.push(`Invalid status for file at index ${index}`);
+        }
+      });
+    }
 
     return {
       valid: errors.length === 0,

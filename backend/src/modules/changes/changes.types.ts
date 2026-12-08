@@ -15,6 +15,7 @@ export interface AnalyzeChangeBody {
   authorName?: string;
   files: Array<{
     filename: string;
+    status?: 'added' | 'removed' | 'modified' | 'renamed' | 'copied' | 'changed' | 'unchanged';
     additions: number;
     deletions: number;
     patch?: string;

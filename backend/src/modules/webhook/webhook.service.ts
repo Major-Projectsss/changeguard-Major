@@ -14,7 +14,10 @@ import {
   parseGitHubPatchToDiffFile,
 } from '../../services/githubAppClient.js';
 import { PolicyEngine } from '../../services/policyEngine.js';
-import { RiskScoringEngine } from '../../services/riskScorer.js';
+import {
+  RiskScoringEngine,
+  isSecuritySensitiveChange,
+} from '../../services/riskScorer.js';
 import { RegisterGitHubRepoBody, WebhookResponse } from './webhook.types.js';
 
 export interface ResolvedRepoMapping {
@@ -528,6 +531,7 @@ export class WebhookService {
         },
         files: files.map((f) => ({
           filename: f.filename,
+          status: f.status,
           additions: f.additions,
           deletions: f.deletions,
           patch: f.patch,
@@ -541,9 +545,7 @@ export class WebhookService {
       blastInputs.history
     );
 
-    const isSecuritySensitive = files.some((f) =>
-      /\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(f.filename)
-    );
+    const isSecuritySensitive = isSecuritySensitiveChange(files);
     const hasDbMigration = files.some((f) => /\.sql$|\/migrations\//i.test(f.filename));
     const hasTestFiles = files.some((f) => /\b(test|spec|__tests__)\b/i.test(f.filename));
     const totalLineChurn = files.reduce((s, f) => s + f.additions + f.deletions, 0);

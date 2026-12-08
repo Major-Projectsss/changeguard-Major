@@ -12,6 +12,7 @@ export interface ChangeAnalysisInput {
   };
   files: {
     filename: string;
+    status?: 'added' | 'removed' | 'modified' | 'renamed' | 'copied' | 'changed' | 'unchanged';
     additions: number;
     deletions: number;
     patch?: string;
@@ -63,7 +64,42 @@ export interface FullRiskAnalysisOutput {
     suggestedAction: 'APPROVE_POLICY' | 'MODIFY_POLICY' | 'BLOCK';
   };
 }
+export type ChangedFileStatus =
+  | 'added'
+  | 'removed'
+  | 'modified'
+  | 'renamed'
+  | 'copied'
+  | 'changed'
+  | 'unchanged';
 
+export interface SecurityFileInput {
+  filename: string;
+  status?: ChangedFileStatus;
+}
+
+export function isSecuritySensitiveChange(
+  files: SecurityFileInput[]
+): boolean {
+  return files.some((file) => {
+    const isSensitivePath =
+      /\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(
+        file.filename
+      );
+
+    if (!isSensitivePath) return false;
+
+    const isSecretMaterialFile =
+      /\.(pem|key|p12|pfx|jks)$/i.test(file.filename) ||
+      /(^|\/)secrets?\//i.test(file.filename);
+
+    if (file.status === 'removed' && isSecretMaterialFile) {
+      return false;
+    }
+
+    return true;
+  });
+}
 export class RiskScoringEngine {
   public static analyze(
     input: ChangeAnalysisInput,
@@ -77,9 +113,7 @@ export class RiskScoringEngine {
     const totalFiles = input.files.length;
 
     // Stage 2: Diff Feature Extraction
-    const isSecuritySensitive = fileNames.some((f) =>
-      /\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(f)
-    );
+    const isSecuritySensitive = isSecuritySensitiveChange(input.files);
     const hasTestFiles = fileNames.some((f) => /\b(test|spec|__tests__)\b/i.test(f));
     const hasSqlMigration = fileNames.some((f) => /\.sql$|\/migrations\//i.test(f)) || !!input.sqlContent;
 
@@ -108,8 +142,8 @@ export class RiskScoringEngine {
       details: sqlAnalysis.hazards.length > 0
         ? sqlAnalysis.hazards.map((h) => `${h.statement}: ${h.description}`)
         : hasSqlMigration
-        ? ['Migration modifies schema with backward-compatible defaults.']
-        : ['No DDL or schema alterations detected.'],
+          ? ['Migration modifies schema with backward-compatible defaults.']
+          : ['No DDL or schema alterations detected.'],
     });
 
     // Factor 2: Blast Radius
@@ -124,8 +158,8 @@ export class RiskScoringEngine {
         : 'Blast-radius analysis is incomplete: no registered service dependency data is mapped for this repository.',
       details: impact.affectedServices.length > 0
         ? impact.affectedServices.map(
-            (s) => `${s.name} (${s.tier}) - ${s.relationship} connection (score: ${s.blastRadiusScore})`
-          )
+          (s) => `${s.name} (${s.tier}) - ${s.relationship} connection (score: ${s.blastRadiusScore})`
+        )
         : ['Register the service and its dependencies in the Service Catalog to compute full blast-radius propagation. Impact is unknown, not zero.'],
     });
 
@@ -163,8 +197,14 @@ export class RiskScoringEngine {
         ? 'Modifications to security-critical authentication, crypto, or session controls.'
         : 'No sensitive credentials or cryptographic boundaries modified.',
       details: isSecuritySensitive
-        ? fileNames.filter((f) => /\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(f))
-        : ['Standard application logic files only.'],
+        ? input.files
+          .filter((file) =>
+            /\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(
+              file.filename
+            )
+          )
+          .map((file) => `${file.status || 'unknown'}: ${file.filename}`)
+        : ['No active security-sensitive modifications detected.'],
     });
 
     // Factor 5: Historical Failure Correlation
@@ -320,7 +360,7 @@ export class RiskScoringEngine {
       factors,
       analysis: {
         overview: `ChangeGuard automated change analysis for ${input.repository}: ${input.title}.`,
-        technicalDetails: `Identified ${totalFiles} changed file(s) with ${totalAdditions} additions and ${totalDeletions} deletions. ${dependencyAvailable ? `Evaluated dependency blast radius across ${impact.servicesCount} service(s).` : 'Dependency blast radius incomplete (no mapped service dependencies).'}` ,
+        technicalDetails: `Identified ${totalFiles} changed file(s) with ${totalAdditions} additions and ${totalDeletions} deletions. ${dependencyAvailable ? `Evaluated dependency blast radius across ${impact.servicesCount} service(s).` : 'Dependency blast radius incomplete (no mapped service dependencies).'}`,
         identifiedRisks: reasons,
         recommendedVerification: `Mandate progressive ${strategy} rollout with ${windowMin}-minute verification windows monitoring P95 latency and error rate.`,
         generatedAt: new Date().toISOString(),

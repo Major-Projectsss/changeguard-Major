@@ -24,7 +24,10 @@ import {
 } from '../db/mongo.js';
 import { GitHubAppClient } from '../services/githubAppClient.js';
 import { PolicyEngine } from '../services/policyEngine.js';
-import { RiskScoringEngine } from '../services/riskScorer.js';
+import {
+  RiskScoringEngine,
+  isSecuritySensitiveChange,
+} from '../services/riskScorer.js';
 import { prometheusClient } from '../services/prometheusClient.js';
 
 describe('End-to-End GitHub App, MongoDB Persistence, Risk, Policy, Deployment & Telemetry Verification', () => {
@@ -358,6 +361,57 @@ describe('End-to-End GitHub App, MongoDB Persistence, Risk, Policy, Deployment &
     );
     assert.ok(criticalRisk.score >= 90);
     assert.equal(criticalRisk.level, 'CRITICAL');
+
+    // Security classification regression tests
+
+    // 1. Removing an exposed private key should not automatically trigger
+    // the high security-sensitive classification.
+    assert.equal(
+      isSecuritySensitiveChange([
+        {
+          filename: 'backend/secrets/github-app-private-key.pem',
+          status: 'removed',
+        },
+      ]),
+      false,
+      'Removing secret material should not automatically trigger high security sensitivity'
+    );
+
+    // 2. Modifying authentication source code must remain sensitive.
+    assert.equal(
+      isSecuritySensitiveChange([
+        {
+          filename: 'backend/src/auth/auth.service.ts',
+          status: 'modified',
+        },
+      ]),
+      true,
+      'Modifying authentication code must trigger security sensitivity'
+    );
+
+    // 3. Adding a private key must trigger security sensitivity.
+    assert.equal(
+      isSecuritySensitiveChange([
+        {
+          filename: 'backend/secrets/private-key.pem',
+          status: 'added',
+        },
+      ]),
+      true,
+      'Adding private key material must trigger security sensitivity'
+    );
+
+    // 4. An ordinary text file must not trigger security sensitivity.
+    assert.equal(
+      isSecuritySensitiveChange([
+        {
+          filename: 'changeguard-webhook-test-4.txt',
+          status: 'added',
+        },
+      ]),
+      false,
+      'Ordinary text files must not trigger security sensitivity'
+    );
 
     // Policies: DRY_RUN block rule vs ENFORCING block rule
     const dryRunPolicy = await db.createPolicy(

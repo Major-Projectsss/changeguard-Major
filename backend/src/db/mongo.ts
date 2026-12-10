@@ -205,6 +205,11 @@ async function initializeIndexes(database: Db): Promise<void> {
     // 15. Dependency Discovery (tenant isolation, idempotency and review)
     await database.collection('dependency_discoveries').createIndexes([
       {
+        key: { organizationId: 1, id: 1 },
+        unique: true,
+        name: 'idx_dependency_discovery_org_id',
+      },
+      {
         key: { organizationId: 1, fingerprint: 1 },
         unique: true,
         name: 'idx_dependency_discovery_org_fingerprint',

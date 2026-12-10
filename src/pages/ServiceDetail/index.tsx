@@ -119,21 +119,32 @@ export const ServiceDetailPage: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-600 max-w-3xl leading-relaxed">
-              {service.description}
+              {service.description || 'No service description provided.'}
             </p>
 
             <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs font-mono text-slate-500 pt-1">
               <span className="flex items-center gap-1.5">
                 <Users size={13} className="text-slate-400" />
-                <span>Owner: <strong className="text-slate-800">{service.owner.team}</strong> ({service.owner.lead})</span>
+                <span>
+                  Owner:{' '}
+                  <strong className="text-slate-800">
+                    {service.owner?.team?.trim() || 'Unassigned'}
+                  </strong>
+                  {service.owner?.lead?.trim() ? ` (${service.owner.lead})` : ''}
+                </span>
               </span>
               <span>•</span>
               <span className="flex items-center gap-1.5">
                 <GitBranch size={13} className="text-slate-400" />
-                <span>{service.repository}</span>
+                <span>{service.repository || 'No repository linked'}</span>
               </span>
               <span>•</span>
-              <span>Slack: <strong className="text-brand-600">{service.owner.slackChannel}</strong></span>
+              <span>
+                Slack:{' '}
+                <strong className="text-brand-600">
+                  {service.owner?.slackChannel?.trim() || 'Unassigned'}
+                </strong>
+              </span>
             </div>
           </div>
         </div>
@@ -144,7 +155,9 @@ export const ServiceDetailPage: React.FC = () => {
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
           <span className="text-xs text-slate-500 font-medium block">Uptime SLA</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.uptimePercentage}%
+            {typeof service.uptimePercentage === 'number'
+              ? `${service.uptimePercentage}%`
+              : 'Unavailable'}
           </span>
           <span className="text-[10px] text-emerald-600 font-mono">30-day rolling</span>
         </div>
@@ -152,7 +165,9 @@ export const ServiceDetailPage: React.FC = () => {
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
           <span className="text-xs text-slate-500 font-medium block">P95 Latency</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.telemetry.p95Latency}ms
+            {typeof service.telemetry?.p95Latency === 'number'
+              ? `${service.telemetry.p95Latency}ms`
+              : 'Unavailable'}
           </span>
           <span className="text-[10px] text-slate-400 font-mono">Baseline 160ms</span>
         </div>
@@ -160,7 +175,9 @@ export const ServiceDetailPage: React.FC = () => {
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
           <span className="text-xs text-slate-500 font-medium block">Error Rate</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.telemetry.errorRate}%
+            {typeof service.telemetry?.errorRate === 'number'
+              ? `${service.telemetry.errorRate}%`
+              : 'Unavailable'}
           </span>
           <span className="text-[10px] text-slate-400 font-mono">Threshold &lt; 1.0%</span>
         </div>
@@ -168,7 +185,9 @@ export const ServiceDetailPage: React.FC = () => {
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
           <span className="text-xs text-slate-500 font-medium block">Throughput</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.telemetry.requestsPerSecond} rps
+            {typeof service.telemetry?.requestsPerSecond === 'number'
+              ? `${service.telemetry.requestsPerSecond} rps`
+              : 'Unavailable'}
           </span>
           <span className="text-[10px] text-slate-400 font-mono">Peak 420 rps</span>
         </div>
@@ -176,16 +195,22 @@ export const ServiceDetailPage: React.FC = () => {
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
           <span className="text-xs text-slate-500 font-medium block">Total Releases</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.deploymentsCount}
+            {typeof service.deploymentsCount === 'number'
+              ? service.deploymentsCount
+              : 'Unavailable'}
           </span>
-          <span className="text-[10px] text-slate-400 font-mono">Latest: {service.lastDeploymentVersion}</span>
+          <span className="text-[10px] text-slate-400 font-mono">
+            {service.lastDeploymentVersion
+              ? `Latest: ${service.lastDeploymentVersion}`
+              : 'Latest release unavailable'}
+          </span>
         </div>
       </div>
 
       {/* Dependency Mapping */}
       <ServiceDependencies
-        dependencies={service.dependencies}
-        dependents={service.dependents}
+        dependencies={service.dependencies ?? []}
+        dependents={service.dependents ?? []}
       />
 
       {/* Service Releases */}

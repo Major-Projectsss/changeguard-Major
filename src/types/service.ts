@@ -13,32 +13,32 @@ export interface Service {
   id: string;
   name: string;
   slug: string;
-  description: string;
+  description?: string;
   tier: 'TIER_1' | 'TIER_2' | 'TIER_3';
-  owner: {
-    team: string;
-    lead: string;
-    slackChannel: string;
+  owner?: {
+    team?: string;
+    lead?: string;
+    slackChannel?: string;
   };
-  repository: string;
+  repository?: string;
   environment: 'PRODUCTION' | 'STAGING' | 'DEVELOPMENT';
-  health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL';
-  currentRisk: RiskLevel;
-  riskScore: number;
-  uptimePercentage: number;
-  deploymentsCount: number;
-  activeDeploymentsCount: number;
-  incidentsCount: number;
-  lastDeploymentAt: string;
-  lastDeploymentVersion: string;
-  telemetry: {
-    errorRate: number;
-    p95Latency: number;
-    requestsPerSecond: number;
-    cpuPercentage: number;
-    memoryPercentage: number;
+  health?: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL';
+  currentRisk?: RiskLevel;
+  riskScore?: number;
+  uptimePercentage?: number;
+  deploymentsCount?: number;
+  activeDeploymentsCount?: number;
+  incidentsCount?: number;
+  lastDeploymentAt?: string;
+  lastDeploymentVersion?: string;
+  telemetry?: {
+    errorRate?: number;
+    p95Latency?: number;
+    requestsPerSecond?: number;
+    cpuPercentage?: number;
+    memoryPercentage?: number;
   };
-  dependencies: ServiceDependencyNode[];
-  dependents: ServiceDependencyNode[];
-  tags: string[];
+  dependencies?: ServiceDependencyNode[];
+  dependents?: ServiceDependencyNode[];
+  tags?: string[];
 }

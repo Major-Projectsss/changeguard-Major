@@ -9,6 +9,11 @@ export interface DiscoveredDependency {
     confidence: 'HIGH';
 }
 
+export interface ScannableSourceFile {
+    path: string;
+    content: string;
+}
+
 export interface DependencyScanResult {
     repositoryPath: string;
     scannedFiles: number;
@@ -79,6 +84,22 @@ async function collectFiles(
     return files;
 }
 
+export function isScannableSourceFile(filePath: string): boolean {
+    const normalized = filePath.split('\\').join('/').replace(/^\/+/, '');
+    if (!normalized) return false;
+
+    const segments = normalized.split('/');
+    const directories = segments.slice(0, -1);
+    if (directories.some((dir) => IGNORED_DIRS.has(dir))) {
+        return false;
+    }
+
+    const fileName = segments[segments.length - 1];
+    if (!fileName) return false;
+
+    return SOURCE_EXTENSIONS.has(path.posix.extname(fileName));
+}
+
 function resolveInternalImport(
     sourceFile: string,
     specifier: string,
@@ -101,40 +122,24 @@ function resolveInternalImport(
     return candidates.find(candidate => knownFiles.has(candidate)) ?? null;
 }
 
-export async function scanRepository(
-    repositoryPath: string
-): Promise<DependencyScanResult> {
-    const root = path.resolve(repositoryPath);
-    const errors: string[] = [];
-
-    const stat = await fs.stat(root);
-
-    if (!stat.isDirectory()) {
-        throw new Error('Repository path must be a directory');
-    }
-
-    const files = await collectFiles(root, root, errors);
-    const knownFiles = new Set(files);
+export function scanSourceFiles(files: ScannableSourceFile[]): {
+    scannedFiles: number;
+    dependencies: DiscoveredDependency[];
+} {
+    const normalizedFiles = files.map((file) => ({
+        path: file.path.split('\\').join('/'),
+        content: file.content,
+    }));
+    const knownFiles = new Set(normalizedFiles.map((file) => file.path));
     const dependencies: DiscoveredDependency[] = [];
     const seen = new Set<string>();
 
-    for (const sourceFile of files) {
-        let content: string;
-
-        try {
-            content = await fs.readFile(
-                path.join(root, sourceFile),
-                'utf8'
-            );
-        } catch (error) {
-            errors.push(`Cannot read ${sourceFile}: ${String(error)}`);
-            continue;
-        }
-
+    for (const file of normalizedFiles) {
+        const sourceFile = file.path;
         IMPORT_PATTERN.lastIndex = 0;
         let match: RegExpExecArray | null;
 
-        while ((match = IMPORT_PATTERN.exec(content)) !== null) {
+        while ((match = IMPORT_PATTERN.exec(file.content)) !== null) {
             const specifier = match[1] || match[2] || match[3];
 
             if (!specifier) continue;
@@ -184,9 +189,44 @@ export async function scanRepository(
     }
 
     return {
+        scannedFiles: normalizedFiles.length,
+        dependencies,
+    };
+}
+
+export async function scanRepository(
+    repositoryPath: string
+): Promise<DependencyScanResult> {
+    const root = path.resolve(repositoryPath);
+    const errors: string[] = [];
+
+    const stat = await fs.stat(root);
+
+    if (!stat.isDirectory()) {
+        throw new Error('Repository path must be a directory');
+    }
+
+    const files = await collectFiles(root, root, errors);
+    const sourceFiles: ScannableSourceFile[] = [];
+
+    for (const sourceFile of files) {
+        try {
+            const content = await fs.readFile(
+                path.join(root, sourceFile),
+                'utf8'
+            );
+            sourceFiles.push({ path: sourceFile, content });
+        } catch (error) {
+            errors.push(`Cannot read ${sourceFile}: ${String(error)}`);
+        }
+    }
+
+    const scanned = scanSourceFiles(sourceFiles);
+
+    return {
         repositoryPath: root,
         scannedFiles: files.length,
-        dependencies,
+        dependencies: scanned.dependencies,
         errors,
     };
 }

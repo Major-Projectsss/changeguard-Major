@@ -10,6 +10,7 @@ import { approvalRoutes } from '../modules/approvals/approvals.routes.js';
 import { auditRoutes } from '../modules/audit/audit.routes.js';
 import { deploymentRoutes } from '../modules/deployments/deployments.routes.js';
 import { serviceRoutes } from '../modules/services/services.routes.js';
+import { dependencyDiscoveryRoutes } from '../modules/dependency-discovery/dependency-discovery.routes.js';
 import { incidentRoutes } from '../modules/incidents/incidents.routes.js';
 import { impactGraphRoutes } from '../modules/impact-graph/impact-graph.routes.js';
 import { settingsRoutes } from '../modules/settings/settings.routes.js';
@@ -28,6 +29,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(auditRoutes);
   await app.register(deploymentRoutes);
   await app.register(serviceRoutes);
+  await app.register(dependencyDiscoveryRoutes);
   await app.register(incidentRoutes);
   await app.register(impactGraphRoutes);
   await app.register(settingsRoutes);
@@ -47,6 +49,7 @@ export {
   auditRoutes,
   deploymentRoutes,
   serviceRoutes,
+  dependencyDiscoveryRoutes,
   incidentRoutes,
   impactGraphRoutes,
   settingsRoutes,

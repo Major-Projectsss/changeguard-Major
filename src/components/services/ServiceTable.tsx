@@ -38,12 +38,12 @@ export const ServiceTable: React.FC<ServiceTableProps> = ({ services }) => {
                   >
                     <div className="font-semibold text-slate-900 flex items-center gap-1.5">
                       <span>{srv.name}</span>
-                      {srv.activeDeploymentsCount > 0 && (
+                      {(srv.activeDeploymentsCount ?? 0) > 0 && (
                         <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse" title="Active canary rollout in progress" />
                       )}
                     </div>
                     <div className="font-mono text-[11px] text-slate-400 mt-0.5">
-                      {srv.repository}
+                      {srv.repository || 'No repository linked'}
                     </div>
                   </Link>
                 </td>
@@ -64,10 +64,17 @@ export const ServiceTable: React.FC<ServiceTableProps> = ({ services }) => {
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap">
-                  <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium font-mono text-[11px]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    {srv.uptimePercentage}% Uptime
-                  </span>
+                  {typeof srv.uptimePercentage === 'number' ? (
+                    <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium font-mono text-[11px]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      {srv.uptimePercentage}% Uptime
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-slate-500 font-medium font-mono text-[11px]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-slate-300" />
+                      Unavailable
+                    </span>
+                  )}
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap">
@@ -75,24 +82,42 @@ export const ServiceTable: React.FC<ServiceTableProps> = ({ services }) => {
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap font-mono text-slate-700">
-                  {srv.deploymentsCount} releases
+                  {typeof srv.deploymentsCount === 'number' ? (
+                    `${srv.deploymentsCount} releases`
+                  ) : (
+                    <span className="text-slate-400">Unavailable</span>
+                  )}
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap font-mono">
-                  {srv.incidentsCount > 0 ? (
-                    <span className="text-rose-600 font-bold">{srv.incidentsCount} incident</span>
+                  {typeof srv.incidentsCount === 'number' ? (
+                    srv.incidentsCount > 0 ? (
+                      <span className="text-rose-600 font-bold">{srv.incidentsCount} incident</span>
+                    ) : (
+                      <span className="text-slate-400">0</span>
+                    )
                   ) : (
-                    <span className="text-slate-400">0</span>
+                    <span className="text-slate-400">Unavailable</span>
                   )}
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap text-slate-600">
-                  {srv.owner.team}
+                  {srv.owner?.team?.trim() || (
+                    <span className="text-slate-400">Unassigned</span>
+                  )}
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap font-mono text-[11px] text-slate-500">
-                  <div>{srv.lastDeploymentVersion}</div>
-                  <div className="text-[10px] text-slate-400">{srv.lastDeploymentAt}</div>
+                  {srv.lastDeploymentVersion ? (
+                    <>
+                      <div>{srv.lastDeploymentVersion}</div>
+                      <div className="text-[10px] text-slate-400">
+                        {srv.lastDeploymentAt || 'Timestamp unavailable'}
+                      </div>
+                    </>
+                  ) : (
+                    <span className="text-slate-400">Unavailable</span>
+                  )}
                 </td>
 
                 <td className="py-3.5 px-4 text-right whitespace-nowrap">

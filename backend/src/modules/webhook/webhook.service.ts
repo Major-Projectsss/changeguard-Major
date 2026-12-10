@@ -15,6 +15,7 @@ import {
 } from '../../services/githubAppClient.js';
 import { PolicyEngine } from '../../services/policyEngine.js';
 import { RiskScoringEngine } from '../../services/riskScorer.js';
+import { ServicesRepository } from '../services/services.repository.js';
 import { RegisterGitHubRepoBody, WebhookResponse } from './webhook.types.js';
 
 export interface ResolvedRepoMapping {
@@ -798,21 +799,49 @@ export class WebhookService {
     user: { id: string; name: string; email: string }
   ) {
     const fullName = body?.fullName?.trim();
-    if (!fullName || !fullName.includes('/')) {
+    const parts = fullName
+      ? fullName
+          .split('/')
+          .map((p) => p.trim())
+          .filter(Boolean)
+      : [];
+    if (!fullName || parts.length !== 2) {
       throw AppError.badRequest('Repository fullName must be in owner/repo format');
     }
-    const [owner, name] = fullName.split('/');
+    const [owner, name] = parts;
+    const normalizedFullName = `${owner}/${name}`.toLowerCase();
+
+    let linkedServiceId = body.serviceId?.trim() || undefined;
+    let linkedServiceName = body.serviceName?.trim() || undefined;
+
+    if (linkedServiceId) {
+      const matchedService = await ServicesRepository.findById(linkedServiceId, orgId);
+      if (!matchedService) {
+        throw AppError.notFound(`Service ${linkedServiceId} in organization`);
+      }
+      linkedServiceId = matchedService.id;
+      linkedServiceName = linkedServiceName || matchedService.name;
+    } else {
+      const orgServices = await ServicesRepository.list(orgId);
+      const matchedService = orgServices.find(
+        (s) => s.repository && s.repository.trim().toLowerCase() === normalizedFullName
+      );
+      if (matchedService) {
+        linkedServiceId = matchedService.id;
+        linkedServiceName = linkedServiceName || matchedService.name;
+      }
+    }
 
     const mapping = await db.upsertGitHubRepositoryMapping({
       organizationId: orgId,
-      fullName: fullName.toLowerCase(),
-      owner: owner.trim(),
-      name: name.trim(),
+      fullName: normalizedFullName,
+      owner,
+      name,
       installationId: body.installationId?.trim() || undefined,
       defaultBranch: body.defaultBranch?.trim() || 'main',
       environment: body.environment || 'PRODUCTION',
-      serviceId: body.serviceId?.trim() || undefined,
-      serviceName: body.serviceName?.trim() || undefined,
+      serviceId: linkedServiceId,
+      serviceName: linkedServiceName,
       webhookActive: body.webhookActive ?? true,
     });
 

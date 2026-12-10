@@ -53,8 +53,11 @@ import {
   WebhookDeliveryRecord,
 } from '../types/shared.js';
 import {
+  DependencyDiscoveryListFilters,
   DependencyDiscoveryRecord,
+  DependencyDiscoveryStatusCounts,
   DependencyEvidence,
+  ReviewStatus,
 } from '../modules/dependency-discovery/dependency-discovery.types.js';
 
 function cleanMongoDoc<T>(doc: any): T {
@@ -2618,14 +2621,13 @@ class Database {
     }
 
     if (isMongoConnected()) {
-      try {
-        await getGitHubRepositoriesCollection()?.replaceOne(
+      const col = getGitHubRepositoriesCollection();
+      if (col) {
+        await col.replaceOne(
           { organizationId: normalizedOrgId, fullName: normalizedFullName },
           record as any,
           { upsert: true }
         );
-      } catch (err) {
-        console.warn('[DB/Mongo] upsertGitHubRepositoryMapping error:', (err as Error).message);
       }
     }
 
@@ -2646,18 +2648,52 @@ class Database {
     return this.githubRepositories.filter((r) => r.organizationId === normalizedOrgId);
   }
 
-  public async findGitHubRepositoryMapping(fullName: string): Promise<GitHubRepositoryMapping | null> {
+  public async findGitHubRepositoryMapping(
+    fullName: string,
+    orgId?: string
+  ): Promise<GitHubRepositoryMapping | null> {
     const normalized = fullName.trim().toLowerCase();
     if (!normalized) return null;
 
     if (isMongoConnected()) {
       const col = getGitHubRepositoriesCollection();
       if (col) {
-        const doc = await col.findOne({ fullName: normalized });
+        const query = orgId
+          ? { organizationId: orgId, fullName: normalized }
+          : { fullName: normalized };
+        const doc = await col.findOne(query);
         return doc ? cleanMongoDoc<GitHubRepositoryMapping>(doc) : null;
       }
     }
-    return this.githubRepositories.find((r) => r.fullName === normalized) || null;
+    return (
+      this.githubRepositories.find(
+        (r) => r.fullName === normalized && (!orgId || r.organizationId === orgId)
+      ) || null
+    );
+  }
+
+  public async findGitHubRepositoryByServiceId(
+    orgId: string,
+    serviceId: string
+  ): Promise<GitHubRepositoryMapping | null> {
+    const normalizedServiceId = serviceId.trim();
+    if (!orgId || !normalizedServiceId) return null;
+
+    if (isMongoConnected()) {
+      const col = getGitHubRepositoriesCollection();
+      if (col) {
+        const doc = await col.findOne({
+          organizationId: orgId,
+          serviceId: normalizedServiceId,
+        });
+        return doc ? cleanMongoDoc<GitHubRepositoryMapping>(doc) : null;
+      }
+    }
+    return (
+      this.githubRepositories.find(
+        (r) => r.organizationId === orgId && r.serviceId === normalizedServiceId
+      ) || null
+    );
   }
 
   public async buildBlastRadiusInputs(
@@ -2684,7 +2720,7 @@ class Database {
       this.listServices(orgId),
       this.listChanges(orgId, { page: 1, limit: 200 }),
       this.listIncidents(orgId),
-      repository ? this.findGitHubRepositoryMapping(repository) : Promise.resolve(null),
+      repository ? this.findGitHubRepositoryMapping(repository, orgId) : Promise.resolve(null),
     ]);
 
     const servicesMap = new Map<string, ServiceNode>();
@@ -2764,13 +2800,28 @@ class Database {
   }
 
   // --- Audit Queries ---
-  public async appendAuditEvent(event: AuditEvent): Promise<void> {
+  public async appendAuditEvent(
+    event: AuditEvent,
+    options?: { throwOnError?: boolean }
+  ): Promise<void> {
     this.auditEvents.unshift(event);
     if (isMongoConnected()) {
+      const col = getAuditCollection();
+      if (!col) {
+        if (options?.throwOnError) {
+          this.auditEvents = this.auditEvents.filter((item) => item.id !== event.id);
+          throw new Error('Audit collection unavailable');
+        }
+        return;
+      }
       try {
-        await getAuditCollection()?.insertOne({ ...event } as any);
+        await col.insertOne({ ...event } as any);
       } catch (err) {
         console.warn('[DB/Mongo] appendAuditEvent error:', (err as Error).message);
+        if (options?.throwOnError) {
+          this.auditEvents = this.auditEvents.filter((item) => item.id !== event.id);
+          throw err;
+        }
       }
     }
   }
@@ -3845,6 +3896,9 @@ class Database {
         lastSeenAt: now,
         reviewedAt: existing.reviewedAt,
         reviewedBy: existing.reviewedBy,
+        reviewedByName: existing.reviewedByName,
+        reviewedByEmail: existing.reviewedByEmail,
+        reviewNote: existing.reviewNote,
       };
 
       this.dependencyDiscoveries[index] = updated;
@@ -3863,20 +3917,40 @@ class Database {
     return created;
   }
 
+  private buildDependencyDiscoveryBaseQuery(
+    organizationId: string,
+    filters?: Omit<DependencyDiscoveryListFilters, 'reviewStatus'>
+  ): Record<string, any> {
+    const query: Record<string, any> = { organizationId };
+
+    if (filters?.serviceId?.trim()) {
+      query.serviceId = filters.serviceId.trim();
+    }
+    if (filters?.dependencyKind) {
+      query.dependencyKind = filters.dependencyKind;
+    }
+    if (filters?.search?.trim()) {
+      const pattern = escapeRegex(filters.search.trim());
+      query.$or = [
+        { sourceFile: { $regex: pattern, $options: 'i' } },
+        { target: { $regex: pattern, $options: 'i' } },
+      ];
+    }
+
+    return query;
+  }
+
   public async listDependencyDiscoveries(
     orgId: string,
-    filters?: {
-      serviceId?: string;
-      reviewStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
-    }
+    filters?: DependencyDiscoveryListFilters
   ): Promise<DependencyDiscoveryRecord[]> {
     if (!orgId?.trim()) return [];
 
     const organizationId = orgId.trim();
-    const query: Record<string, string> = { organizationId };
-
-    if (filters?.serviceId) query.serviceId = filters.serviceId;
-    if (filters?.reviewStatus) query.reviewStatus = filters.reviewStatus;
+    const query = this.buildDependencyDiscoveryBaseQuery(organizationId, filters);
+    if (filters?.reviewStatus) {
+      query.reviewStatus = filters.reviewStatus;
+    }
 
     if (isMongoConnected()) {
       const collection = getDependencyDiscoveriesCollection();
@@ -3888,14 +3962,193 @@ class Database {
       return cleanMongoDocs<DependencyDiscoveryRecord>(docs);
     }
 
+    const searchLower = filters?.search?.trim().toLowerCase() || '';
+    const serviceId = filters?.serviceId?.trim() || '';
+
     return this.dependencyDiscoveries
       .filter(
         (item) =>
           item.organizationId === organizationId &&
-          (!filters?.serviceId || item.serviceId === filters.serviceId) &&
-          (!filters?.reviewStatus || item.reviewStatus === filters.reviewStatus)
+          (!serviceId || item.serviceId === serviceId) &&
+          (!filters?.reviewStatus || item.reviewStatus === filters.reviewStatus) &&
+          (!filters?.dependencyKind || item.dependencyKind === filters.dependencyKind) &&
+          (!searchLower ||
+            item.sourceFile.toLowerCase().includes(searchLower) ||
+            item.target.toLowerCase().includes(searchLower))
       )
       .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+  }
+
+  public async getDependencyDiscoveryCounts(
+    orgId: string,
+    filters?: Omit<DependencyDiscoveryListFilters, 'reviewStatus'>
+  ): Promise<DependencyDiscoveryStatusCounts> {
+    const counts: DependencyDiscoveryStatusCounts = {
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+    };
+
+    if (!orgId?.trim()) return counts;
+    const organizationId = orgId.trim();
+
+    if (isMongoConnected()) {
+      const collection = getDependencyDiscoveriesCollection();
+      if (!collection) {
+        throw new Error('Dependency discovery collection unavailable');
+      }
+
+      const matchQuery = this.buildDependencyDiscoveryBaseQuery(organizationId, filters);
+      const grouped = await collection
+        .aggregate<{ _id: ReviewStatus; count: number }>([
+          { $match: matchQuery },
+          { $group: { _id: '$reviewStatus', count: { $sum: 1 } } },
+        ])
+        .toArray();
+
+      for (const row of grouped) {
+        if (row._id === 'PENDING') counts.pending = row.count;
+        else if (row._id === 'APPROVED') counts.approved = row.count;
+        else if (row._id === 'REJECTED') counts.rejected = row.count;
+      }
+
+      return counts;
+    }
+
+    const searchLower = filters?.search?.trim().toLowerCase() || '';
+    const serviceId = filters?.serviceId?.trim() || '';
+
+    for (const item of this.dependencyDiscoveries) {
+      if (item.organizationId !== organizationId) continue;
+      if (serviceId && item.serviceId !== serviceId) continue;
+      if (filters?.dependencyKind && item.dependencyKind !== filters.dependencyKind) continue;
+      if (
+        searchLower &&
+        !item.sourceFile.toLowerCase().includes(searchLower) &&
+        !item.target.toLowerCase().includes(searchLower)
+      ) {
+        continue;
+      }
+
+      if (item.reviewStatus === 'PENDING') counts.pending++;
+      else if (item.reviewStatus === 'APPROVED') counts.approved++;
+      else if (item.reviewStatus === 'REJECTED') counts.rejected++;
+    }
+
+    return counts;
+  }
+
+  public async updateDependencyDiscoveryReview(params: {
+    id: string;
+    organizationId: string;
+    expectedCurrentStatus: ReviewStatus;
+    reviewStatus: ReviewStatus;
+    reviewedAt?: string;
+    reviewedBy?: string;
+    reviewedByName?: string;
+    reviewedByEmail?: string;
+    reviewNote?: string;
+    clearReviewMetadata?: boolean;
+  }): Promise<DependencyDiscoveryRecord | null> {
+    const id = params.id?.trim();
+    const organizationId = params.organizationId?.trim();
+    if (!id || !organizationId) return null;
+
+    if (isMongoConnected()) {
+      const collection = getDependencyDiscoveriesCollection();
+      if (!collection) {
+        throw new Error('Dependency discovery collection unavailable');
+      }
+
+      const filter = {
+        id,
+        organizationId,
+        reviewStatus: params.expectedCurrentStatus,
+      };
+
+      const update = params.clearReviewMetadata
+        ? {
+            $set: {
+              reviewStatus: params.reviewStatus,
+            },
+            $unset: {
+              reviewedAt: '' as const,
+              reviewedBy: '' as const,
+              reviewedByName: '' as const,
+              reviewedByEmail: '' as const,
+              reviewNote: '' as const,
+            },
+          }
+        : {
+            $set: {
+              reviewStatus: params.reviewStatus,
+              reviewedAt: params.reviewedAt,
+              reviewedBy: params.reviewedBy,
+              ...(params.reviewedByName !== undefined
+                ? { reviewedByName: params.reviewedByName }
+                : {}),
+              ...(params.reviewedByEmail !== undefined
+                ? { reviewedByEmail: params.reviewedByEmail }
+                : {}),
+              ...(params.reviewNote !== undefined
+                ? { reviewNote: params.reviewNote }
+                : {}),
+            },
+            ...(params.reviewNote === undefined ? { $unset: { reviewNote: '' as const } } : {}),
+          };
+
+      const updatedDoc = await collection.findOneAndUpdate(filter, update as any, {
+        returnDocument: 'after',
+      });
+
+      return updatedDoc ? cleanMongoDoc<DependencyDiscoveryRecord>(updatedDoc) : null;
+    }
+
+    const index = this.dependencyDiscoveries.findIndex(
+      (item) =>
+        item.id === id &&
+        item.organizationId === organizationId &&
+        item.reviewStatus === params.expectedCurrentStatus
+    );
+
+    if (index < 0) return null;
+
+    const existing = this.dependencyDiscoveries[index];
+    const updated: DependencyDiscoveryRecord = params.clearReviewMetadata
+      ? {
+          id: existing.id,
+          organizationId: existing.organizationId,
+          serviceId: existing.serviceId,
+          repositoryPath: existing.repositoryPath,
+          sourceFile: existing.sourceFile,
+          target: existing.target,
+          dependencyKind: existing.dependencyKind,
+          evidence: existing.evidence,
+          reviewStatus: params.reviewStatus,
+          fingerprint: existing.fingerprint,
+          firstSeenAt: existing.firstSeenAt,
+          lastSeenAt: existing.lastSeenAt,
+        }
+      : {
+          ...existing,
+          reviewStatus: params.reviewStatus,
+          reviewedAt: params.reviewedAt,
+          reviewedBy: params.reviewedBy,
+          ...(params.reviewedByName !== undefined
+            ? { reviewedByName: params.reviewedByName }
+            : {}),
+          ...(params.reviewedByEmail !== undefined
+            ? { reviewedByEmail: params.reviewedByEmail }
+            : {}),
+          ...(params.reviewNote !== undefined ? { reviewNote: params.reviewNote } : {}),
+        };
+
+    if (!params.clearReviewMetadata && params.reviewNote === undefined) {
+      delete updated.reviewNote;
+    }
+
+    this.dependencyDiscoveries[index] = updated;
+    return updated;
   }
 
   public async getDependencyDiscoveryById(

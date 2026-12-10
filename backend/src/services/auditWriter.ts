@@ -31,7 +31,10 @@ export interface AuditEventInput {
 
 // Append-only audit event writer ensuring tamper-evident accountability (PRD Section 6.F)
 export class AuditWriter {
-  public static async record(event: AuditEventInput): Promise<AuditEvent> {
+  public static async record(
+    event: AuditEventInput,
+    options?: { strict?: boolean }
+  ): Promise<AuditEvent> {
     if (!event.organizationId || !event.organizationId.trim()) {
       throw new Error('AuditEvent requires a non-empty organizationId');
     }
@@ -57,7 +60,7 @@ export class AuditWriter {
     };
 
     // Append to database audit store
-    await db.appendAuditEvent(stored);
+    await db.appendAuditEvent(stored, { throwOnError: Boolean(options?.strict) });
     return stored;
   }
 }

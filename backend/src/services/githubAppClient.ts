@@ -81,6 +81,29 @@ export interface GitHubRepositoryMetadata {
   description?: string | null;
 }
 
+export interface GitHubTreeEntry {
+  path: string;
+  mode?: string;
+  type: 'blob' | 'tree' | 'commit' | string;
+  sha: string;
+  size?: number;
+  url?: string;
+}
+
+export interface GitHubTreeResponse {
+  sha: string;
+  url?: string;
+  truncated: boolean;
+  tree: GitHubTreeEntry[];
+}
+
+export interface GitHubBlobResponse {
+  sha: string;
+  size?: number;
+  content: string;
+  encoding: string;
+}
+
 export interface ParsedDiffFile {
   filename: string;
   status: 'MODIFIED' | 'ADDED' | 'DELETED';
@@ -527,6 +550,58 @@ export class GitHubAppClient {
       installationId
     );
     return data;
+  }
+
+  public async getRepositoryTree(
+    owner: string,
+    repo: string,
+    ref: string,
+    installationId?: string
+  ): Promise<GitHubTreeResponse> {
+    const { data } = await this.requestWithAuth<GitHubTreeResponse>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+      installationId
+    );
+    return {
+      sha: data.sha,
+      url: data.url,
+      truncated: Boolean(data.truncated),
+      tree: Array.isArray(data.tree) ? data.tree : [],
+    };
+  }
+
+  public async getBlobContent(
+    owner: string,
+    repo: string,
+    sha: string,
+    installationId?: string
+  ): Promise<string> {
+    const { data } = await this.requestWithAuth<GitHubBlobResponse>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(sha)}`,
+      installationId
+    );
+
+    if (typeof data.content !== 'string') {
+      throw new AppError(
+        502,
+        'GITHUB_API_ERROR',
+        `GitHub blob ${sha} returned no readable content.`
+      );
+    }
+
+    const encoding = (data.encoding || 'base64').toLowerCase();
+    if (encoding === 'base64') {
+      return Buffer.from(data.content.replace(/\s+/g, ''), 'base64').toString('utf8');
+    }
+    if (encoding === 'utf-8' || encoding === 'utf8') {
+      return data.content;
+    }
+
+    throw new AppError(
+      502,
+      'GITHUB_API_ERROR',
+      `Unsupported GitHub blob encoding '${data.encoding}' for blob ${sha}.`
+    );
   }
 
   public async resolveInstallationIdForRepository(

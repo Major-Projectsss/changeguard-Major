@@ -1,4 +1,5 @@
 import { AppError } from '../../errors/AppError.js';
+import { db } from '../../db/index.js';
 import { ServicesRepository } from './services.repository.js';
 import { ListServicesQuery, ServiceRecord } from './services.types.js';
 import { prometheusClient } from '../../services/prometheusClient.js';
@@ -76,6 +77,23 @@ export class ServicesService {
       throw AppError.conflict('Service already registered');
     }
 
-    return ServicesRepository.upsert(service);
+    const saved = await ServicesRepository.upsert(service);
+
+    const normalizedRepo = saved.repository?.trim().toLowerCase();
+    if (normalizedRepo) {
+      const mapping = await db.findGitHubRepositoryMapping(
+        normalizedRepo,
+        saved.organizationId
+      );
+      if (mapping && !mapping.serviceId) {
+        await db.upsertGitHubRepositoryMapping({
+          ...mapping,
+          serviceId: saved.id,
+          serviceName: mapping.serviceName || saved.name,
+        });
+      }
+    }
+
+    return saved;
   }
 }

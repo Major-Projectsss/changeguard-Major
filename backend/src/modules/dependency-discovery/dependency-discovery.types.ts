@@ -61,6 +61,46 @@ export interface DependencyDiscoveryRecord {
   lastSeenAt: string;
   reviewedAt?: string;
   reviewedBy?: string;
+  reviewedByName?: string;
+  reviewedByEmail?: string;
+  reviewNote?: string;
+}
+
+export interface DependencyDiscoveryListFilters {
+  serviceId?: string;
+  reviewStatus?: ReviewStatus;
+  dependencyKind?: DependencyKind;
+  search?: string;
+}
+
+export interface DependencyDiscoveryStatusCounts {
+  pending: number;
+  approved: number;
+  rejected: number;
+}
+
+export interface DependencyDiscoveryListResult {
+  records: DependencyDiscoveryRecord[];
+  counts: DependencyDiscoveryStatusCounts;
+}
+
+export interface ReviewDependencyInput {
+  organizationId: string;
+  discoveryId: string;
+  decision: 'APPROVED' | 'REJECTED';
+  note?: string;
+  actor: {
+    id: string;
+    name: string;
+    email?: string;
+  };
+}
+
+export interface ScanRegisteredServiceInput {
+  organizationId: string;
+  serviceId: string;
+  branch?: string;
+  installationId?: string;
 }
 
 export interface DependencyDiscoveryScanResult {
@@ -71,4 +111,8 @@ export interface DependencyDiscoveryScanResult {
   findingsCreated: number;
   findingsUpdated: number;
   errors: string[];
+  source?: 'LOCAL' | 'GITHUB';
+  repository?: string;
+  branch?: string;
+  truncated?: boolean;
 }

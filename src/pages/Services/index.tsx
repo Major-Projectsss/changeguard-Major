@@ -25,20 +25,24 @@ export const ServicesPage: React.FC = () => {
     { id: 'all', label: 'All Services', count: services.length },
     { id: 'tier1', label: 'Tier-1 Critical', count: services.filter(s => s.tier === 'TIER_1').length },
     { id: 'tier2', label: 'Tier-2 Core', count: services.filter(s => s.tier === 'TIER_2').length },
-    { id: 'active_deployments', label: 'Active Rollouts', count: services.filter(s => s.activeDeploymentsCount > 0).length },
+    {
+      id: 'active_deployments',
+      label: 'Active Rollouts',
+      count: services.filter(s => (s.activeDeploymentsCount ?? 0) > 0).length,
+    },
   ];
 
   const filteredServices = useMemo(() => {
     return services.filter(srv => {
       if (activeTab === 'tier1' && srv.tier !== 'TIER_1') return false;
       if (activeTab === 'tier2' && srv.tier !== 'TIER_2') return false;
-      if (activeTab === 'active_deployments' && srv.activeDeploymentsCount === 0) return false;
+      if (activeTab === 'active_deployments' && (srv.activeDeploymentsCount ?? 0) === 0) return false;
 
       if (searchQuery) {
         const q = searchQuery.toLowerCase();
-        const matchesName = srv.name.toLowerCase().includes(q);
-        const matchesOwner = srv.owner.team.toLowerCase().includes(q);
-        const matchesRepo = srv.repository.toLowerCase().includes(q);
+        const matchesName = (srv.name ?? '').toLowerCase().includes(q);
+        const matchesOwner = (srv.owner?.team ?? '').toLowerCase().includes(q);
+        const matchesRepo = (srv.repository ?? '').toLowerCase().includes(q);
         if (!matchesName && !matchesOwner && !matchesRepo) return false;
       }
 

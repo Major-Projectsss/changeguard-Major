@@ -254,3 +254,4 @@ export class ArgoRolloutsClient {
 }
 
 export const argoClient = new ArgoRolloutsClient();
+// ChangeGuard E2E PR integration test

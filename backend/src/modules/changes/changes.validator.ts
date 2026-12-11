@@ -9,16 +9,12 @@ export class ChangesValidator {
       return { valid: false, errors: ['Request body must be an object'] };
     }
 
-    if (!body.title || typeof body.title !== 'string') {
-      errors.push('Title is required');
+    if (!body.repository || typeof body.repository !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(body.repository.trim())) {
+      errors.push('A repository in owner/name format is required');
     }
 
-    if (!body.repository || typeof body.repository !== 'string') {
-      errors.push('Repository is required');
-    }
-
-    if (!body.files || !Array.isArray(body.files)) {
-      errors.push('Files array is required');
+    if (!Number.isInteger(body.pullRequestNumber) || body.pullRequestNumber < 1) {
+      errors.push('A positive GitHub pull request number is required');
     }
 
     return {

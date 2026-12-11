@@ -31,13 +31,16 @@ export interface Service {
   incidentsCount: number;
   lastDeploymentAt: string;
   lastDeploymentVersion: string;
-  telemetry: {
-    errorRate: number;
-    p95Latency: number;
-    requestsPerSecond: number;
-    cpuPercentage: number;
-    memoryPercentage: number;
+  telemetry?: {
+    p95Latency?: number;
+    errorRate?: number;
+    requestsPerSecond?: number;
+    cpuPercentage?: number;
+    memoryPercentage?: number;
   };
+  telemetrySource?: 'LIVE_VERIFIED' | 'SIMULATED' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
+  telemetryCapturedAt?: string;
+  telemetryMessage?: string;
   dependencies: ServiceDependencyNode[];
   dependents: ServiceDependencyNode[];
   tags: string[];

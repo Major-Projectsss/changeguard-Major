@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { ImpactGraph } from '../../components/graph/ImpactGraph';
 import { useServices } from '../../hooks/useServices';
-import { isLiveMode } from '../../utils/dataSource';
 
 export const ImpactGraphPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
+  const changeId = searchParams.get('changeId') || undefined;
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
   const { services } = useServices();
-  const isLive = isLiveMode();
 
   return (
     <div className="space-y-6">
@@ -15,7 +16,7 @@ export const ImpactGraphPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Impact Graph &amp; Blast Radius</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Visualize multi-tier microservice dependencies, database lock surfaces, and real-time failure propagation.
+            Visualize persisted pull request files, registered services, approved dependencies, deployments and incidents.
           </p>
         </div>
 
@@ -37,14 +38,14 @@ export const ImpactGraphPage: React.FC = () => {
           <span className="text-xs font-mono text-slate-500 px-3 py-1 bg-white border border-slate-200 rounded-md shadow-2xs">
             Source:{' '}
             <strong className="text-brand-600 font-semibold">
-              {isLive ? 'Live Topology API' : 'Simulation Demo Mode'}
+              Authenticated Backend API
             </strong>
           </span>
         </div>
       </div>
 
       {/* Main Impact Graph Canvas */}
-      <ImpactGraph serviceId={selectedServiceId || undefined} />
+      <ImpactGraph serviceId={selectedServiceId || undefined} changeId={changeId} />
     </div>
   );
 };

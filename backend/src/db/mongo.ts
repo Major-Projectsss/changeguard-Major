@@ -29,7 +29,9 @@ let isConnected = false;
 let isConnecting = false;
 
 export function isStrictMongoRequired(): boolean {
-  return config.nodeEnv === 'production' && !config.enableDemoSeed && !config.isTestRuntime;
+  // Normal development and production must never report successful writes from
+  // the process-local fallback store. Tests remain isolated and may use it.
+  return !config.isTestRuntime;
 }
 
 export function sanitizeMongoErrorMessage(err: unknown): string {
@@ -142,6 +144,12 @@ async function initializeIndexes(database: Db): Promise<void> {
       { key: { id: 1 }, unique: true, name: 'idx_changes_id' },
       { key: { number: 1 }, name: 'idx_changes_number' },
       { key: { status: 1 }, name: 'idx_changes_status' },
+      {
+        key: { organization_id: 1, repositoryKey: 1, number: 1 },
+        unique: true,
+        name: 'idx_changes_org_repository_pr',
+        partialFilterExpression: { repositoryKey: { $type: 'string' } },
+      },
     ]);
 
     // 7. Integrations (third-party connectors)

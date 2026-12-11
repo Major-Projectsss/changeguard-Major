@@ -68,6 +68,8 @@ export const ChangeFilters: React.FC<ChangeFiltersProps> = ({
         >
           <option value="ALL">All Statuses</option>
           <option value="AWAITING_REVIEW">Awaiting Review</option>
+          <option value="MERGED">Merged</option>
+          <option value="REJECTED">Closed Without Merge</option>
           <option value="APPROVED">Approved</option>
           <option value="CANARY_RECOMMENDED">Canary Recommended</option>
           <option value="POLICY_BLOCKED">Policy Blocked</option>

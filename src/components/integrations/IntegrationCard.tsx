@@ -51,7 +51,8 @@ export const IntegrationCard: React.FC<IntegrationCardProps> = ({
     }
   };
 
-  const isConnected = integration.status === 'CONNECTED';
+  const isConnected = integration.connectionHealth === 'LIVE_VERIFIED';
+  const healthLabel = integration.connectionHealth || 'NOT CHECKED';
 
   return (
     <div className="bg-white border border-slate-200/80 rounded-card p-5 shadow-card flex flex-col justify-between hover:border-slate-300 transition-colors">
@@ -75,7 +76,7 @@ export const IntegrationCard: React.FC<IntegrationCardProps> = ({
                 isConnected ? 'bg-emerald-500' : 'bg-slate-400'
               )}
             />
-            {integration.status}
+            {healthLabel}
           </span>
         </div>
 
@@ -91,7 +92,7 @@ export const IntegrationCard: React.FC<IntegrationCardProps> = ({
       {/* Footer Info & Action */}
       <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between">
         <div className="text-[11px] font-mono text-slate-400">
-          Sync: {integration.lastSyncAt}
+        {integration.healthMessage || `Configuration: ${integration.status}`}
         </div>
         <Button
           variant={isConnected ? 'secondary' : 'primary'}

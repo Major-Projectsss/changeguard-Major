@@ -15,6 +15,7 @@ import { impactGraphRoutes } from '../modules/impact-graph/impact-graph.routes.j
 import { settingsRoutes } from '../modules/settings/settings.routes.js';
 import { integrationRoutes } from '../modules/integrations/integrations.routes.js';
 import { analyticsRoutes } from '../modules/analytics/analytics.routes.js';
+import { dependencyDiscoveryRoutes } from '../modules/dependency-discovery/dependency-discovery.routes.js';
 
 export async function registerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(healthRoutes);
@@ -33,6 +34,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   await app.register(settingsRoutes);
   await app.register(integrationRoutes);
   await app.register(analyticsRoutes);
+  await app.register(dependencyDiscoveryRoutes);
 }
 
 export {

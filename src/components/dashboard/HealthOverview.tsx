@@ -88,16 +88,43 @@ export const HealthOverview: React.FC<HealthOverviewProps> = ({
   const avg = (values: number[]): number =>
     values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : 0;
 
+
+  // Safely extract valid service data
+  const validServices = (services ?? []).filter(
+    (s) => s && typeof s === 'object'
+  );
+
+  const getValidValues = (selector: (s: Service) => number | undefined) =>
+    validServices
+      .map(selector)
+      .filter((value): value is number =>
+        typeof value === 'number' && Number.isFinite(value)
+      );
+
   const computedApiHealth =
-    apiHealth ?? Number(avg(services!.map(s => s.uptimePercentage)).toFixed(2));
+    apiHealth ?? Number(
+      avg(getValidValues(s => s.uptimePercentage)).toFixed(2)
+    );
+
   const computedLatency =
-    p95Latency ?? Math.round(avg(services!.map(s => s.telemetry.p95Latency)));
+    p95Latency ?? Math.round(
+      avg(getValidValues(s => s.telemetry?.p95Latency))
+    );
+
   const computedErrorRate =
-    errorRate ?? Number(avg(services!.map(s => s.telemetry.errorRate)).toFixed(2));
+    errorRate ?? Number(
+      avg(getValidValues(s => s.telemetry?.errorRate)).toFixed(2)
+    );
+
   const computedCpu =
-    cpu ?? Math.round(avg(services!.map(s => s.telemetry.cpuPercentage)));
+    cpu ?? Math.round(
+      avg(getValidValues(s => s.telemetry?.cpuPercentage))
+    );
+
   const computedMemory =
-    memory ?? Math.round(avg(services!.map(s => s.telemetry.memoryPercentage)));
+    memory ?? Math.round(
+      avg(getValidValues(s => s.telemetry?.memoryPercentage))
+    );
 
   const metrics = [
     {
@@ -168,8 +195,8 @@ export const HealthOverview: React.FC<HealthOverviewProps> = ({
                     m.status === 'healthy'
                       ? 'bg-emerald-500'
                       : m.status === 'warning'
-                      ? 'bg-amber-500'
-                      : 'bg-rose-500 animate-pulse'
+                        ? 'bg-amber-500'
+                        : 'bg-rose-500 animate-pulse'
                   )}
                 />
               </div>

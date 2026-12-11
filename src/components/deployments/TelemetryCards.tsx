@@ -6,8 +6,8 @@ interface TelemetryCardsProps {
   errorRate: number; // 0.42 or 3.7
   p95Latency: number; // 182 or 840
   requestsPerMinute: number; // 12800
-  cpuUtilization: number; // 54
-  memoryUtilization: number; // 67
+  cpuUtilization?: number;
+  memoryUtilization?: number;
 }
 
 export const TelemetryCards: React.FC<TelemetryCardsProps> = ({
@@ -109,7 +109,7 @@ export const TelemetryCards: React.FC<TelemetryCardsProps> = ({
         </div>
         <div className="my-1.5">
           <span className="text-2xl font-bold font-mono text-slate-900">
-            {cpuUtilization}%
+            {cpuUtilization == null ? '—' : `${cpuUtilization}%`}
           </span>
         </div>
         <span className="text-[11px] font-mono text-slate-400">Headroom 46%</span>
@@ -123,7 +123,7 @@ export const TelemetryCards: React.FC<TelemetryCardsProps> = ({
         </div>
         <div className="my-1.5">
           <span className="text-2xl font-bold font-mono text-slate-900">
-            {memoryUtilization}%
+            {memoryUtilization == null ? '—' : `${memoryUtilization}%`}
           </span>
         </div>
         <span className="text-[11px] font-mono text-slate-400">RSS / Heap</span>

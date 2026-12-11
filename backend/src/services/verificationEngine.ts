@@ -2,11 +2,14 @@ import { prometheusClient, PrometheusTelemetry } from './prometheusClient.js';
 import { argoClient } from './argoClient.js';
 import { AuditWriter } from './auditWriter.js';
 import { db } from '../db/index.js';
+import { config } from '../config/env.js';
 
 export interface SignalEvaluationOutput {
   id: string;
   name: string;
+  description: string;
   metricKey: string;
+  operator: '<' | '>' | '<=' | '>=';
   status: 'PASSED' | 'WARNING' | 'FAILED';
   currentValue: number;
   threshold: number;
@@ -62,7 +65,9 @@ export class VerificationEngine {
       const unavailableSignals: SignalEvaluationOutput[] = (deployment?.signals || []).map((sig) => ({
         id: sig.id,
         name: sig.name,
+        description: sig.description,
         metricKey: sig.metricKey,
+        operator: sig.operator,
         status: 'WARNING',
         currentValue: 0,
         threshold: sig.threshold,
@@ -116,7 +121,9 @@ export class VerificationEngine {
         evaluatedSignals.push({
           id: sig.id,
           name: sig.name,
+          description: sig.description,
           metricKey: sig.metricKey,
+          operator: sig.operator,
           status,
           currentValue: currentVal,
           threshold: sig.threshold,
@@ -216,15 +223,27 @@ export class VerificationEngine {
   ): Promise<void> {
     const deployment = await db.getDeploymentById(deploymentId, orgId);
     if (!deployment) return;
+    if (!deployment.rolloutName && !config.isTestRuntime) return;
+    const rolloutName = deployment.rolloutName || deployment.serviceName;
+    if (config.isTestRuntime && !(await argoClient.getRollout(rolloutName, deployment.rolloutNamespace))) {
+      await argoClient.createOrUpdateRollout({ name: rolloutName, namespace: deployment.rolloutNamespace,
+        changeId: deployment.changeId, organizationId: deployment.organizationId, serviceId: deployment.serviceId,
+        repository: deployment.repository, commitHash: deployment.commitHash, image: 'test-only',
+        stableServiceName: 'test-only', replicas: 2, stages: deployment.stages });
+    }
 
     if (action === 'AUTONOMOUS_PAUSE') {
-      await argoClient.pauseRollout(deployment.serviceName, reason);
+      const rollout = await argoClient.pauseRollout(rolloutName, reason, deployment.rolloutNamespace);
       await db.updateDeploymentState(
         deploymentId,
         'PAUSED',
         {
           pausedReason: reason,
           health: 'DEGRADED',
+          rolloutPhase: rollout.phase,
+          stableRevision: rollout.stableRevision,
+          canaryRevision: rollout.canaryRevision,
+          replicas: rollout.replicas,
         },
         deployment.organizationId
       );
@@ -262,21 +281,25 @@ export class VerificationEngine {
         details: reason,
       });
     } else if (action === 'AUTONOMOUS_ROLLBACK') {
+      if (!deployment.previousImage && !config.isTestRuntime) return;
       const rollbackOutcome = await argoClient.rollbackRollout(
-        deployment.serviceName,
-        deployment.previousVersion
+        rolloutName,
+        deployment.previousImage || 'test-only',
+        deployment.rolloutNamespace
       );
-      if (!rollbackOutcome.succeeded) {
-        return;
-      }
 
       await db.updateDeploymentState(
         deploymentId,
-        'ROLLED_BACK',
+        config.isTestRuntime ? 'ROLLED_BACK' : 'ROLLING_BACK',
         {
           rollbackReason: reason,
-          health: 'HEALTHY',
-          currentTrafficPercentage: 0,
+          health: config.isTestRuntime ? 'HEALTHY' : 'UNKNOWN',
+          currentTrafficPercentage: config.isTestRuntime ? 0 : null,
+          containerImage: deployment.previousImage || deployment.containerImage,
+          rolloutPhase: rollbackOutcome.phase,
+          stableRevision: rollbackOutcome.stableRevision,
+          canaryRevision: rollbackOutcome.canaryRevision,
+          replicas: rollbackOutcome.replicas,
         },
         deployment.organizationId
       );

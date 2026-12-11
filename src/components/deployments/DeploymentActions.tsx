@@ -11,6 +11,7 @@ interface DeploymentActionsProps {
   onPromote: () => void | Promise<any>;
   onPause: (reason?: string) => void | Promise<any>;
   onRollback: (reason?: string) => void | Promise<any>;
+  onAbort?: () => void | Promise<any>;
 }
 
 export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
@@ -18,12 +19,15 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
   onPromote,
   onPause,
   onRollback,
+  onAbort,
 }) => {
   const { user, hasRole } = useAuth();
   const isLive = isLiveMode();
 
   // Backend RBAC: privileged = ADMIN, PLATFORM_ENGINEER, SRE
   const isPrivileged = !isLive || hasRole(['ADMIN', 'PLATFORM_ENGINEER', 'SRE']);
+  const deliveryProviderAvailable = deployment.providerStatus === 'LIVE_VERIFIED' && Boolean(deployment.rolloutName);
+  const telemetryAvailable = deployment.telemetryStatus === 'LIVE_VERIFIED';
 
   const [showPauseDialog, setShowPauseDialog] = useState(false);
   const [showRollbackDialog, setShowRollbackDialog] = useState(false);
@@ -54,6 +58,9 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
             Viewing in Read-Only mode: Your role ({user?.role}) does not have rollout control permissions. Requires ADMIN, PLATFORM_ENGINEER, or SRE.
           </div>
         )}
+        {!deliveryProviderAvailable && <div className="p-2.5 bg-amber-50 border border-amber-200 rounded text-[11px] font-mono text-amber-900">
+          Rollout controls are unavailable: no live, verified Argo Rollout is associated with this deployment.
+        </div>}
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Promote Action */}
@@ -61,9 +68,9 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
             variant="primary"
             size="sm"
             icon={<ArrowUpRight size={14} />}
-            disabled={!isPrivileged || isRolledBack || isPromoted}
+            disabled={!deliveryProviderAvailable || !telemetryAvailable || !isPrivileged || isRolledBack || isPromoted}
             onClick={() => setShowPromoteDialog(true)}
-            title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
+            title={!telemetryAvailable ? 'Live Prometheus telemetry is required for health-dependent promotion' : !isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
           >
             {isPaused ? 'Resume & Promote Stage' : 'Promote Next Stage'}
           </Button>
@@ -74,7 +81,7 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
               variant="secondary"
               size="sm"
               icon={<Pause size={14} />}
-              disabled={!isPrivileged || isRolledBack || isPromoted}
+              disabled={!deliveryProviderAvailable || !isPrivileged || isRolledBack || isPromoted}
               onClick={() => setShowPauseDialog(true)}
               title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
             >
@@ -85,7 +92,7 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
               variant="secondary"
               size="sm"
               icon={<Play size={14} />}
-              disabled={!isPrivileged || isRolledBack || isPromoted}
+              disabled={!deliveryProviderAvailable || !isPrivileged || isRolledBack || isPromoted}
               onClick={onPromote}
               title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
             >
@@ -98,7 +105,7 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
             variant="danger"
             size="sm"
             icon={<RotateCcw size={14} />}
-            disabled={!isPrivileged || isRolledBack}
+            disabled={!deliveryProviderAvailable || !deployment.previousImage || !isPrivileged || isRolledBack}
             onClick={() => setShowRollbackDialog(true)}
             title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
           >
@@ -110,7 +117,7 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
             variant="ghost"
             size="sm"
             icon={<XCircle size={14} />}
-            disabled={!isPrivileged || isRolledBack || isPromoted}
+            disabled={!deliveryProviderAvailable || !isPrivileged || isRolledBack || isPromoted}
             onClick={() => setShowAbortDialog(true)}
             className="text-slate-600 hover:text-slate-900 ml-auto"
             title={!isPrivileged ? 'Requires ADMIN, PLATFORM_ENGINEER, or SRE' : undefined}
@@ -208,11 +215,11 @@ export const DeploymentActions: React.FC<DeploymentActionsProps> = ({
         isOpen={showAbortDialog}
         onClose={() => setShowAbortDialog(false)}
         onConfirm={() => {
-          onRollback('Operator manually aborted rollout.');
+          onAbort?.();
           setShowAbortDialog(false);
         }}
         title="Abort and discard this rollout?"
-        description="Aborting will immediately scale down canary pods and revert 100% traffic to stable baseline."
+        description="Argo Rollouts will abort the active update and return the workload to its stable ReplicaSet. Traffic routing depends on the configured router."
         confirmLabel="Abort Rollout"
         variant="danger"
       />

@@ -1,6 +1,8 @@
 import { AnalyticsSummary } from '../types/telemetry';
 
 export const mockAnalyticsSummary: AnalyticsSummary = {
+  pullRequestCount: 0,
+  highRiskPullRequestCount: 0,
   deploymentRiskAverage: 68,
   deploymentRiskTrend: -12,
   activeRolloutsCount: 7,

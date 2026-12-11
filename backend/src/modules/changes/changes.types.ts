@@ -5,21 +5,14 @@ export interface ListChangesQuery {
   riskLevel?: string;
   repository?: string;
   environment?: string;
+  q?: string;
   page?: string;
   limit?: string;
 }
 
 export interface AnalyzeChangeBody {
-  title: string;
   repository: string;
-  authorName?: string;
-  files: Array<{
-    filename: string;
-    additions: number;
-    deletions: number;
-    patch?: string;
-  }>;
-  sqlContent?: string;
+  pullRequestNumber: number;
 }
 
 export type ChangeRecord = DbChange;

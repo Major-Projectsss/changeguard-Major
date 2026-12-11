@@ -7,6 +7,7 @@ export type ChangeStatus =
   | 'POLICY_BLOCKED'
   | 'CANARY_RECOMMENDED'
   | 'DEPLOYED'
+  | 'MERGED'
   | 'REJECTED';
 
 export type ChangeType = 'PULL_REQUEST' | 'COMMIT' | 'INFRASTRUCTURE' | 'AI_GENERATED';
@@ -126,6 +127,27 @@ export interface Change {
   environment: 'PRODUCTION' | 'STAGING' | 'DEVELOPMENT';
   diffs?: DiffFile[];
   externalUrl?: string;
+  github?: {
+    body?: string | null;
+    state: 'open' | 'closed';
+    merged: boolean;
+    draft: boolean;
+    createdAt: string;
+    updatedAt: string;
+    closedAt?: string | null;
+    mergedAt?: string | null;
+    baseSha?: string;
+    headSha: string;
+  };
+  commits?: Array<{
+    sha: string;
+    message: string;
+    authorName?: string;
+    authorEmail?: string;
+    authoredAt?: string;
+    login?: string;
+    avatarUrl?: string;
+  }>;
   policyEvaluation?: {
     decision: 'PROMOTE' | 'PAUSE' | 'BLOCK';
     reason: string;

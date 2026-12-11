@@ -6,7 +6,7 @@ import {
 } from '../services/impactGraph.service';
 import { isLiveMode } from '../utils/dataSource';
 
-export function useImpactGraph(serviceId?: string) {
+export function useImpactGraph(serviceId?: string, changeId?: string) {
   const [graph, setGraph] = useState<ImpactGraphData>(EMPTY_IMPACT_GRAPH);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<Error | null>(null);
@@ -15,7 +15,7 @@ export function useImpactGraph(serviceId?: string) {
     try {
       setLoading(true);
       setError(null);
-      const data = await impactGraphService.getImpactGraph(serviceId);
+      const data = await impactGraphService.getImpactGraph(serviceId, changeId);
       setGraph(data);
     } catch (err: unknown) {
       console.error('[useImpactGraph] Failed to load impact graph:', err);
@@ -26,7 +26,7 @@ export function useImpactGraph(serviceId?: string) {
     } finally {
       setLoading(false);
     }
-  }, [serviceId]);
+  }, [serviceId, changeId]);
 
   useEffect(() => {
     fetchGraph();

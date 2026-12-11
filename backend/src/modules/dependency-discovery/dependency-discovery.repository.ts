@@ -1,8 +1,6 @@
 
 import { db } from '../../db/index.js';
-import type {
-  DependencyDiscoveryRecord,
-} from './dependency-discovery.types.js';
+import type { DependencyDiscoveryRecord } from './dependency-discovery.types.js';
 
 export class DependencyDiscoveryRepository {
   static async upsert(
@@ -26,5 +24,19 @@ export class DependencyDiscoveryRepository {
     organizationId: string
   ): Promise<DependencyDiscoveryRecord | null> {
     return db.getDependencyDiscoveryById(id, organizationId);
+  }
+
+  static async review(
+    id: string,
+    organizationId: string,
+    status: 'APPROVED' | 'REJECTED',
+    reviewedBy: string
+  ): Promise<DependencyDiscoveryRecord | null> {
+    return db.reviewDependencyDiscovery(
+      id,
+      organizationId,
+      status,
+      reviewedBy
+    );
   }
 }

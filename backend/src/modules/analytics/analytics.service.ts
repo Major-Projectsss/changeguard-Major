@@ -26,7 +26,7 @@ export class AnalyticsService {
   public static async getSummary(orgId: string): Promise<AnalyticsSummary> {
     const [dora, changesResult, deployments, incidents, services] = await Promise.all([
       db.getDoraMetrics(orgId, 30),
-      ChangesRepository.list(orgId, { page: 1, limit: 1000 }),
+      ChangesRepository.list(orgId, { page: 1, limit: 10000 }),
       DeploymentsRepository.list(orgId),
       IncidentsRepository.list(orgId),
       ServicesRepository.list(orgId),
@@ -181,6 +181,8 @@ export class AnalyticsService {
       : 0;
 
     return {
+      pullRequestCount: changes.filter(change => change.type === 'PULL_REQUEST').length,
+      highRiskPullRequestCount: changes.filter(change => change.type === 'PULL_REQUEST' && (change.risk.level === 'HIGH' || change.risk.level === 'CRITICAL')).length,
       deploymentRiskAverage: avgRisk,
       deploymentRiskTrend: 0,
       activeRolloutsCount: activeRollouts,

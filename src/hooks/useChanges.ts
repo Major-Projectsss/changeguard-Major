@@ -1,62 +1,52 @@
+
 import { useState, useEffect, useCallback } from 'react';
-import { useSimulation } from '../context/SimulationContext';
 import { Change } from '../types/change';
-import { changesService, ListChangesParams } from '../services/changes.service';
-import { isLiveMode } from '../utils/dataSource';
+import {
+  changesService,
+  ListChangesParams,
+} from '../services/changes.service';
 
 export function useChanges(params?: ListChangesParams) {
-  const simulation = useSimulation();
-  const live = isLiveMode();
-
-  const [liveChanges, setLiveChanges] = useState<Change[]>([]);
-  const [loading, setLoading] = useState<boolean>(live);
+  const [changes, setChanges] = useState<Change[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
   const fetchChanges = useCallback(async () => {
-    if (!isLiveMode()) {
-      setLoading(false);
-      setError(null);
-      return;
-    }
-
     try {
       setLoading(true);
       setError(null);
+
       const data = await changesService.getChanges(params);
-      setLiveChanges(data || []);
-    } catch (err: any) {
-      console.error('[useChanges] Failed to fetch changes from API:', err);
+      setChanges(data || []);
+    } catch (err: unknown) {
+      console.error('[useChanges] Failed to fetch changes:', err);
       setError(err instanceof Error ? err : new Error(String(err)));
-      setLiveChanges([]);
+      setChanges([]);
     } finally {
       setLoading(false);
     }
-  }, [params?.status, params?.riskLevel, params?.repository, params?.environment, params?.page, params?.limit]);
+  }, [
+    params?.status,
+    params?.riskLevel,
+    params?.repository,
+    params?.environment,
+    params?.page,
+    params?.limit,
+    params?.q,
+  ]);
 
   useEffect(() => {
-    fetchChanges();
+    void fetchChanges();
 
-    const handleModeChange = () => {
-      fetchChanges();
-    };
+    window.addEventListener('cg:data-source-change', fetchChanges);
 
-    window.addEventListener('cg:data-source-change', handleModeChange);
     return () => {
-      window.removeEventListener('cg:data-source-change', handleModeChange);
+      window.removeEventListener('cg:data-source-change', fetchChanges);
     };
   }, [fetchChanges]);
 
-  if (!live) {
-    return {
-      changes: simulation.changes,
-      loading: false,
-      error: null,
-      refetch: () => Promise.resolve(),
-    };
-  }
-
   return {
-    changes: liveChanges,
+    changes,
     loading,
     error,
     refetch: fetchChanges,
@@ -64,87 +54,60 @@ export function useChanges(params?: ListChangesParams) {
 }
 
 export function useChange(id: string) {
-  const simulation = useSimulation();
-  const live = isLiveMode();
-
-  const [liveChange, setLiveChange] = useState<Change | undefined>(undefined);
-  const [loading, setLoading] = useState<boolean>(live);
+  const [change, setChange] = useState<Change | undefined>();
+  const [loading, setLoading] = useState(Boolean(id));
   const [error, setError] = useState<Error | null>(null);
 
   const fetchChange = useCallback(async () => {
-    if (!id) return;
-    if (!isLiveMode()) {
+    if (!id) {
+      setChange(undefined);
       setLoading(false);
-      setError(null);
       return;
     }
 
     try {
       setLoading(true);
       setError(null);
+
       const data = await changesService.getChangeById(id);
-      setLiveChange(data);
-    } catch (err: any) {
+      setChange(data);
+    } catch (err: unknown) {
       console.error(`[useChange] Failed to fetch change ${id}:`, err);
       setError(err instanceof Error ? err : new Error(String(err)));
-      setLiveChange(undefined);
+      setChange(undefined);
     } finally {
       setLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
-    fetchChange();
+    void fetchChange();
 
-    const handleModeChange = () => {
-      fetchChange();
-    };
+    window.addEventListener('cg:data-source-change', fetchChange);
 
-    window.addEventListener('cg:data-source-change', handleModeChange);
     return () => {
-      window.removeEventListener('cg:data-source-change', handleModeChange);
+      window.removeEventListener('cg:data-source-change', fetchChange);
     };
   }, [fetchChange]);
 
   const approvePolicy = async () => {
-    if (isLiveMode()) {
-      if (!id) return;
-      const updated = await changesService.approveChange(id);
-      setLiveChange(updated);
-      return updated;
-    } else {
-      await simulation.approveChangePolicy(id);
-    }
+    if (!id) return;
+
+    const updated = await changesService.approveChange(id);
+    setChange(updated);
+    return updated;
   };
 
   const rejectPolicy = async () => {
-    if (isLiveMode()) {
-      if (!id) return;
-      const updated = await changesService.rejectChange(id);
-      setLiveChange(updated);
-      return updated;
-    } else {
-      const updated = await changesService.rejectChange(id);
-      return updated;
-    }
+    if (!id) return;
+
+    const updated = await changesService.rejectChange(id);
+    setChange(updated);
+    return updated;
   };
 
-  if (!live) {
-    const demoFound = simulation.changes.find(
-      c => c.id === id || c.id === `pr-${id}` || String(c.number) === id
-    );
-    return {
-      change: demoFound,
-      loading: false,
-      error: null,
-      approvePolicy,
-      rejectPolicy,
-      refetch: () => Promise.resolve(),
-    };
-  }
-
   return {
-    change: liveChange,
+    change,
     loading,
     error,
     approvePolicy,

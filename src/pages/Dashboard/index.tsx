@@ -7,6 +7,7 @@ import {
   Activity,
   AlertCircle,
   RefreshCw,
+  GitPullRequest,
 } from 'lucide-react';
 import { useIncidents } from '../../hooks/useIncidents';
 import { useAnalytics } from '../../hooks/useAnalytics';
@@ -49,7 +50,7 @@ export const DashboardPage: React.FC = () => {
     loading: changesLoading,
     error: changesError,
     refetch: refetchChanges,
-  } = useChanges();
+  } = useChanges({ limit: 1000 });
   const {
     services,
     loading: servicesLoading,
@@ -106,28 +107,16 @@ export const DashboardPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-md text-xs font-mono text-emerald-800">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>
-              Autonomous Safety Guardrails: <strong>ENFORCING</strong>
-            </span>
+          <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-md text-xs font-mono text-slate-600">
+            Policy enforcement state is available on individual change evaluations.
           </div>
           <span className="text-xs font-mono text-slate-500 px-3 py-1.5 bg-white border border-slate-200 rounded-md shadow-2xs">
             Source:{' '}
             <strong className="text-brand-600 font-semibold">
-              {isLive ? 'Live API (Fastify + MongoDB)' : 'Simulation Demo Mode'}
+              Authenticated Backend API
             </strong>
           </span>
-          {isLive && (
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={refetchAll}
-              icon={<RefreshCw size={12} className={kpisLoading ? 'animate-spin' : ''} />}
-            >
-              Refresh
-            </Button>
-          )}
+
         </div>
       </div>
 
@@ -156,29 +145,44 @@ export const DashboardPage: React.FC = () => {
 
       {/* DORA & Deployment Metric Cards */}
       {kpisLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          {[1, 2, 3, 4, 5].map(i => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+          {[1, 2, 3, 4, 5, 6].map(i => (
             <Skeleton key={i} className="h-24 rounded-card" />
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+          <MetricCard
+            label="Pull Requests"
+            value={analytics?.pullRequestCount ?? changes.filter(c => c.type === 'PULL_REQUEST').length}
+            icon={<GitPullRequest size={14} />}
+            to="/changes?tab=prs"
+          />
           <MetricCard
             label="Active Rollouts"
-            value={activeRollouts.length}
+            value={analytics?.activeRolloutsCount ?? activeRollouts.length}
             subtitle={`${deployments.length} total releases`}
             icon={<Rocket size={14} />}
+            to="/deployments"
           />
 
           <MetricCard
             label="High Risk Changes"
-            value={highRiskChanges.length}
+            value={analytics?.highRiskPullRequestCount ?? highRiskChanges.length}
             subtitle={
               analytics
                 ? `Avg score: ${analytics.deploymentRiskAverage}/100`
                 : 'Score > 70/100'
             }
             icon={<ShieldCheck size={14} />}
+            to="/changes"
+          />
+
+          <MetricCard
+            label="Deployments"
+            value={deployments.length}
+            icon={<Rocket size={18} />}
+            to="/deployments"
           />
 
           <MetricCard
@@ -186,17 +190,19 @@ export const DashboardPage: React.FC = () => {
             value={blockedChangesCount}
             subtitle={`${activeIncidentsCount} active incident${activeIncidentsCount === 1 ? '' : 's'}`}
             icon={<AlertTriangle size={14} />}
+            to="/changes"
           />
 
           <MetricCard
             label="Autonomous Rollbacks"
-            value={rollbacksCount}
+            value={analytics?.rollbacksCount ?? rollbacksCount}
             subtitle={
               analytics
                 ? `${analytics.incidentContainmentRate}% containment rate`
                 : 'Containment unavailable'
             }
             icon={<RotateCcw size={14} />}
+            to="/deployments"
           />
 
           <MetricCard
@@ -204,6 +210,7 @@ export const DashboardPage: React.FC = () => {
             value={changeFailureRate !== undefined ? `${changeFailureRate}%` : '--'}
             subtitle={dora ? `DORA rating: ${dora.rating}` : 'Target < 5.0%'}
             icon={<Activity size={14} />}
+            to="/analytics"
           />
         </div>
       )}

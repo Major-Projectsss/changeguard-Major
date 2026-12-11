@@ -9,7 +9,8 @@ export type DeploymentStatus =
   | 'ROLLING_BACK'
   | 'ROLLED_BACK'
   | 'FAILED'
-  | 'ABORTED';
+  | 'ABORTED'
+  | 'ABORTING';
 
 export type RolloutStrategy = 'CANARY' | 'BLUE_GREEN' | 'ROLLING' | 'STAGED';
 
@@ -20,7 +21,7 @@ export interface VerificationSignal {
   metricKey: string;
   operator: '<' | '>' | '<=' | '>=';
   threshold: number;
-  currentValue: number;
+  currentValue: number | null;
   unit: string;
   status: 'PASSED' | 'WARNING' | 'FAILED';
   evaluatedAt: string;
@@ -38,13 +39,14 @@ export interface DeploymentTimelineEvent {
 }
 
 export interface LiveTelemetrySnapshot {
+  telemetryStatus?: 'LIVE_VERIFIED' | 'SIMULATED' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
   timestamp: string;
   errorRate: number; // %
   p95Latency: number; // ms
   requestsPerMinute: number; // e.g. 12800
-  cpuUtilization: number; // %
-  memoryUtilization: number; // %
-  canaryTrafficPercentage: number; // %
+  cpuUtilization?: number; // %
+  memoryUtilization?: number; // %
+  canaryTrafficPercentage: number | null; // null when no traffic router exposes a real value
 }
 
 export interface Deployment {
@@ -61,27 +63,39 @@ export interface Deployment {
     level: RiskLevel;
   };
   strategy: RolloutStrategy;
-  currentTrafficPercentage: number; // 0-100
-  targetTrafficPercentage: number;
+  currentTrafficPercentage: number | null; // null when real traffic routing is unavailable
+  targetTrafficPercentage: number | null;
   stages: number[]; // [5, 25, 50, 100]
   currentStageIndex: number;
-  health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL';
+  health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL' | 'UNKNOWN';
   changeId: string;
   changeTitle: string;
   changeAuthor: string;
   repository: string;
   commitHash: string;
+  rolloutName?: string;
+  rolloutNamespace?: string;
+  containerImage?: string;
+  stableServiceName?: string;
+  previousImage?: string;
+  rolloutPhase?: string;
+  stableRevision?: string | null;
+  canaryRevision?: string | null;
+  progressionMode?: 'REPLICA_BASED' | 'TRAFFIC_ROUTED';
+  replicas?: { desired: number | null; current: number | null; updated: number | null; ready: number | null; available: number | null };
+  providerStatus?: 'LIVE_VERIFIED' | 'TEST_ONLY' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
+  telemetryStatus?: 'LIVE_VERIFIED' | 'SIMULATED' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
   startedAt: string;
   updatedAt: string;
   completedAt?: string;
   pausedReason?: string;
   rollbackReason?: string;
   currentTelemetry: {
-    errorRate: number;
-    p95Latency: number;
-    requestsPerMinute: number;
-    cpuUtilization: number;
-    memoryUtilization: number;
+    errorRate: number | null;
+    p95Latency: number | null;
+    requestsPerMinute: number | null;
+    cpuUtilization?: number | null;
+    memoryUtilization?: number | null;
   };
   telemetryHistory: LiveTelemetrySnapshot[];
   signals: VerificationSignal[];

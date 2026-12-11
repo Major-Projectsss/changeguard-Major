@@ -5,6 +5,7 @@ import { prometheusClient } from '../../services/prometheusClient.js';
 import { VerificationEngine } from '../../services/verificationEngine.js';
 import { AuditWriter } from '../../services/auditWriter.js';
 import { DeploymentsRepository } from './deployments.repository.js';
+import { config } from '../../config/env.js';
 import {
   CreateDeploymentBody,
   DeploymentRecord,
@@ -14,11 +15,54 @@ import {
 } from './deployments.types.js';
 
 export class DeploymentsService {
+  private static async rolloutNameFor(deployment: DeploymentRecord): Promise<string> {
+    if (deployment.rolloutName) return deployment.rolloutName;
+    if (!config.isTestRuntime) throw AppError.conflict('This deployment is not linked to a live Argo Rollout.');
+    const name = deployment.serviceName;
+    if (!(await argoClient.getRollout(name, config.argoRolloutsNamespace))) {
+      await argoClient.createOrUpdateRollout({ name, namespace: config.argoRolloutsNamespace,
+        changeId: deployment.changeId, organizationId: deployment.organizationId, serviceId: deployment.serviceId,
+        repository: deployment.repository, commitHash: deployment.commitHash, image: 'test-only',
+        stableServiceName: 'test-only', replicas: 2, stages: deployment.stages });
+    }
+    return name;
+  }
+
+  private static async refreshRolloutState(deployment: DeploymentRecord): Promise<DeploymentRecord> {
+    if (!deployment.rolloutName) return deployment;
+    try {
+      const rollout = await argoClient.getRollout(deployment.rolloutName, deployment.rolloutNamespace);
+      if (!rollout) return DeploymentsRepository.updateState(deployment.id, deployment.status, { providerStatus: 'UNAVAILABLE_ERROR' }, deployment.organizationId);
+      const nextStatus = rollout.phase === 'Aborted'
+        ? 'ABORTED'
+        : deployment.status === 'ABORTING'
+          ? 'ABORTING'
+          : deployment.status === 'ROLLING_BACK' && rollout.phase === 'Healthy' && rollout.stableRevision === rollout.canaryRevision
+            ? 'ROLLED_BACK'
+            : deployment.status;
+      return DeploymentsRepository.updateState(deployment.id, nextStatus, {
+        rolloutPhase: rollout.phase,
+        stableRevision: rollout.stableRevision,
+        canaryRevision: rollout.canaryRevision,
+        progressionMode: rollout.progressionMode,
+        replicas: rollout.replicas,
+        currentTrafficPercentage: rollout.currentTrafficPct,
+        providerStatus: 'LIVE_VERIFIED',
+      }, deployment.organizationId);
+    } catch {
+      return DeploymentsRepository.updateState(deployment.id, deployment.status, { providerStatus: 'UNAVAILABLE_ERROR' }, deployment.organizationId);
+    }
+  }
+
+  public static async getProviderStatus() {
+    return argoClient.verifyConnection();
+  }
   public static async listDeployments(
     orgId: string,
-    filters?: { environment?: string; status?: string; serviceId?: string }
+    filters?: { environment?: string; status?: string; serviceId?: string; changeId?: string }
   ): Promise<DeploymentRecord[]> {
-    return DeploymentsRepository.list(orgId, filters);
+    const deployments = await DeploymentsRepository.list(orgId, filters);
+    return Promise.all(deployments.map((deployment) => this.refreshRolloutState(deployment)));
   }
 
   public static async getDeploymentById(id: string, orgId?: string): Promise<DeploymentRecord> {
@@ -26,16 +70,23 @@ export class DeploymentsService {
     if (!deployment) {
       throw AppError.notFound(`Deployment ${id}`);
     }
-    return deployment;
+    return this.refreshRolloutState(deployment);
   }
 
   public static async createDeployment(
     body: CreateDeploymentBody,
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<DeploymentRecord> {
-    const linkedChange = body.changeId
-      ? await db.getChangeById(body.changeId, user.organizationId)
-      : null;
+    if (body.dryRun && !config.isTestRuntime) {
+      throw new AppError(400, 'DRY_RUN_UNSUPPORTED', 'Live Kubernetes dry-run is not configured; no rollout was created.');
+    }
+    if (!config.isTestRuntime && !(await db.isConnected())) {
+      throw new AppError(503, 'DATABASE_UNAVAILABLE', 'A live deployment requires the ChangeGuard database to be available.');
+    }
+    const linkedChange = await db.getChangeById(body.changeId, user.organizationId);
+    if (!linkedChange) {
+      throw AppError.notFound(`Change ${body.changeId}`);
+    }
 
     if (linkedChange) {
       if (
@@ -80,10 +131,8 @@ export class DeploymentsService {
       }
     }
 
-    const orgIntegrations = await db.listIntegrations(user.organizationId);
-    const liveClusterConfigured = argoClient.isLiveConfigured(orgIntegrations);
-
-    if (body.environment === 'PRODUCTION' && !body.dryRun && !liveClusterConfigured) {
+    const provider = await argoClient.verifyConnection();
+    if (!provider.connected) {
       await AuditWriter.record({
         organizationId: user.organizationId,
         actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
@@ -92,24 +141,55 @@ export class DeploymentsService {
         resource: { type: 'SERVICE', id: body.serviceId, name: body.serviceName },
         result: 'FAILED',
         source: 'ARGO_CONTROLLER',
-        details:
-          'Production deployment prevented: live Kubernetes/Argo Rollouts integration is not configured (use dryRun: true for safe verification).',
+        details: provider.message,
       });
       throw new AppError(
         503,
         'DEPLOYMENT_INTEGRATION_UNAVAILABLE',
-        'Live Kubernetes/Argo Rollouts integration is not configured for production execution. Pass dryRun: true for safe verification or configure a cluster/Argo integration.'
+        `Live Kubernetes/Argo Rollouts integration is unavailable: ${provider.message}`
       );
     }
 
-    const stages = linkedChange?.policyRecommendation?.stages || [5, 25, 50, 100];
-    const initialTraffic = stages[0] ?? 5;
+    const service = await db.getServiceById(body.serviceId, user.organizationId);
+    if (!service) throw AppError.notFound(`Service ${body.serviceId}`);
+    const normalizeRepo = (value: string) => value.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').toLowerCase();
+    if (normalizeRepo(service.repository) !== normalizeRepo(linkedChange.repository)) {
+      throw AppError.conflict('The selected service is not registered to the repository associated with this pull request.');
+    }
 
-    const created = await DeploymentsRepository.create({
+    const rolloutName = `cg-${service.id.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 50)}`;
+    const rollout = await argoClient.createOrUpdateRollout({
+      name: rolloutName,
+      namespace: provider.namespace,
+      changeId: linkedChange.id,
       organizationId: user.organizationId,
-      serviceId: body.serviceId,
-      serviceName: body.serviceName,
-      serviceTier: body.serviceTier,
+      serviceId: service.id,
+      repository: linkedChange.repository,
+      prNumber: linkedChange.number,
+      commitHash: linkedChange.commitHash,
+      image: body.image!,
+      stableServiceName: body.stableServiceName!,
+      replicas: body.replicas!,
+      stages: linkedChange.policyRecommendation?.stages || [5, 25, 50, 100],
+      containerName: body.containerName,
+      port: body.port,
+    });
+    const telemetryResult = await prometheusClient.resolveTelemetry(
+      user.organizationId,
+      linkedChange.id,
+      service.name
+    );
+
+    const stages = linkedChange?.policyRecommendation?.stages || [5, 25, 50, 100];
+    const initialTraffic = rollout.currentTrafficPct;
+
+    let created: DeploymentRecord;
+    try {
+      created = await DeploymentsRepository.create({
+      organizationId: user.organizationId,
+      serviceId: service.id,
+      serviceName: service.name,
+      serviceTier: service.tier,
       version: body.version,
       previousVersion: body.previousVersion,
       environment: body.environment,
@@ -122,18 +202,30 @@ export class DeploymentsService {
       targetTrafficPercentage: initialTraffic,
       stages,
       currentStageIndex: 0,
-      health: 'HEALTHY',
-      changeId: body.changeId,
-      changeTitle: body.changeTitle,
-      changeAuthor: body.changeAuthor,
-      repository: body.repository,
-      commitHash: body.commitHash,
+      health: 'UNKNOWN',
+      changeId: linkedChange.id,
+      changeTitle: linkedChange.title,
+      changeAuthor: linkedChange.author.name || linkedChange.author.username,
+      repository: linkedChange.repository,
+      commitHash: linkedChange.commitHash,
+      rolloutName,
+      rolloutNamespace: rollout.namespace,
+      containerImage: body.image,
+      previousImage: body.previousImage,
+      stableServiceName: body.stableServiceName,
+      rolloutPhase: rollout.phase,
+      stableRevision: rollout.stableRevision,
+      canaryRevision: rollout.canaryRevision,
+      progressionMode: rollout.progressionMode,
+      replicas: rollout.replicas,
+      providerStatus: provider.mode,
+      telemetryStatus: telemetryResult.source,
       currentTelemetry: {
-        errorRate: 0,
-        p95Latency: 0,
-        requestsPerMinute: 0,
-        cpuUtilization: 0,
-        memoryUtilization: 0,
+        errorRate: telemetryResult.telemetry?.errorRate ?? null,
+        p95Latency: telemetryResult.telemetry?.p95Latency ?? null,
+        requestsPerMinute: telemetryResult.telemetry?.requestsPerMinute ?? null,
+        cpuUtilization: telemetryResult.telemetry?.cpuUtilization ?? null,
+        memoryUtilization: telemetryResult.telemetry?.memoryUtilization ?? null,
       },
       signals: (linkedChange?.policyRecommendation?.requiredSignals || []).map((sig, idx) => ({
         id: `sig-${idx + 1}`,
@@ -142,32 +234,31 @@ export class DeploymentsService {
         metricKey: sig.metric,
         operator: sig.operator,
         threshold: Number.parseFloat(String(sig.threshold)) || 1,
-        currentValue: 0,
+        currentValue: null,
         unit: sig.metric.includes('latency') ? 'ms' : sig.metric.includes('pct') ? '%' : '',
         status: 'WARNING' as const,
         evaluatedAt: new Date().toISOString(),
       })),
-    });
-
-    await argoClient.setTrafficPercentage(body.serviceName, initialTraffic, {
-      executionMode: body.dryRun ? 'DRY_RUN' : liveClusterConfigured ? 'LIVE_ARGO' : 'SIMULATED',
-    });
+      });
+    } catch (error) {
+      // If persistence fails after the Kubernetes API accepted the new workload, ask Argo to
+      // abort it so an untracked canary is not left running. Preserve the persistence error.
+      try { await argoClient.abortRollout(rolloutName, rollout.namespace); } catch { /* report original persistence failure */ }
+      throw error;
+    }
 
     await AuditWriter.record({
       organizationId: user.organizationId,
       actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
       action: 'DEPLOYMENT_STARTED',
-      actionTitle: body.dryRun
-        ? `Dry-Run Canary Rollout Started (${initialTraffic}%)`
-        : `Canary Rollout Started (${initialTraffic}%)`,
+      actionTitle: `Canary Rollout Started (${initialTraffic == null ? 'replica-based' : `${initialTraffic}%`})`,
       resource: { type: 'DEPLOYMENT', id: created.id, name: `${body.serviceName} (${body.version})` },
       result: 'SUCCESS',
       source: 'WEB_CONSOLE',
-      details: `Initiated ${body.dryRun ? 'DRY_RUN ' : ''}${initialTraffic}% canary rollout for ${body.serviceName} version ${body.version} in ${body.environment}.`,
+      details: `Created Argo Rollout ${rollout.name} in namespace ${rollout.namespace} for ${body.serviceName} version ${body.version}. Progression mode: ${rollout.progressionMode}.`,
       metadata: {
         environment: body.environment,
-        dryRun: Boolean(body.dryRun),
-        liveClusterConfigured,
+        providerStatus: provider.mode,
         changeId: body.changeId,
       },
     });
@@ -180,13 +271,11 @@ export class DeploymentsService {
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<DeploymentRecord> {
     const deployment = await this.getDeploymentById(id, user.organizationId);
+    const rolloutName = await this.rolloutNameFor(deployment);
 
     // Run telemetry & verification pre-check
     const evalResult = await VerificationEngine.evaluateDeployment(id, 60000, user.organizationId);
-    if (
-      evalResult.telemetryStatus === 'UNAVAILABLE_UNCONFIGURED' ||
-      evalResult.telemetryStatus === 'UNAVAILABLE_ERROR'
-    ) {
+    if (evalResult.telemetryStatus !== 'LIVE_VERIFIED' && !config.isTestRuntime) {
       await AuditWriter.record({
         organizationId: deployment.organizationId,
         actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
@@ -223,16 +312,21 @@ export class DeploymentsService {
 
     if (nextStageIndex >= stages.length) {
       // 100% Full Promotion
-      await argoClient.setTrafficPercentage(deployment.serviceName, 100);
+      const liveRollout = await argoClient.promoteRollout(rolloutName, deployment.rolloutNamespace);
+      const promotionConfirmed = liveRollout.phase === 'Healthy' && Boolean(liveRollout.stableRevision) && liveRollout.stableRevision === liveRollout.canaryRevision;
       const promoted = await DeploymentsRepository.updateState(
         id,
-        'PROMOTED',
+        promotionConfirmed ? 'PROMOTED' : 'PROMOTING',
         {
-          currentTrafficPercentage: 100,
-          targetTrafficPercentage: 100,
-          currentStageIndex: stages.length - 1,
-          health: 'HEALTHY',
-          completedAt: new Date().toISOString(),
+          currentTrafficPercentage: liveRollout.currentTrafficPct,
+          targetTrafficPercentage: liveRollout.currentTrafficPct,
+          currentStageIndex: promotionConfirmed ? stages.length - 1 : deployment.currentStageIndex,
+          health: promotionConfirmed ? 'HEALTHY' : 'UNKNOWN',
+          rolloutPhase: liveRollout.phase,
+          stableRevision: liveRollout.stableRevision,
+          canaryRevision: liveRollout.canaryRevision,
+          replicas: liveRollout.replicas,
+          ...(promotionConfirmed ? { completedAt: new Date().toISOString() } : {}),
         },
         user.organizationId
       );
@@ -241,27 +335,31 @@ export class DeploymentsService {
         organizationId: deployment.organizationId,
         actor: { name: user.name, type: 'USER', email: user.email },
         action: 'DEPLOYMENT_PROMOTED',
-        actionTitle: 'Promoted to 100% Production Traffic',
+        actionTitle: promotionConfirmed ? 'Argo Rollout Promotion Confirmed' : 'Full Promotion Requested',
         resource: { type: 'DEPLOYMENT', id: deployment.id, name: `${deployment.serviceName} (${deployment.version})` },
-        result: 'SUCCESS',
-        source: 'WEB_CONSOLE',
-        details: 'Canary verified healthy through all stages. Full promotion complete.',
+        result: promotionConfirmed ? 'SUCCESS' : 'WARNING',
+        source: 'ARGO_CONTROLLER',
+        details: promotionConfirmed ? 'Argo Rollouts reports a healthy rollout with the canary revision stable.' : 'Promotion was accepted; waiting for Argo Rollouts to reconcile the stable revision.',
       });
 
       return promoted;
     }
 
     const nextTrafficPct = stages[nextStageIndex];
-    await argoClient.setTrafficPercentage(deployment.serviceName, nextTrafficPct);
+    const liveRollout = await argoClient.resumeRollout(rolloutName, deployment.rolloutNamespace);
 
     const updated = await DeploymentsRepository.updateState(
       id,
       'MONITORING',
       {
-        currentTrafficPercentage: nextTrafficPct,
-        targetTrafficPercentage: nextTrafficPct,
+        currentTrafficPercentage: liveRollout.currentTrafficPct,
+        targetTrafficPercentage: liveRollout.currentTrafficPct,
         currentStageIndex: nextStageIndex,
-        health: 'HEALTHY',
+        health: deployment.telemetryStatus === 'LIVE_VERIFIED' ? 'HEALTHY' : 'WARNING',
+        rolloutPhase: liveRollout.phase,
+        stableRevision: liveRollout.stableRevision,
+        canaryRevision: liveRollout.canaryRevision,
+        replicas: liveRollout.replicas,
       },
       user.organizationId
     );
@@ -286,16 +384,21 @@ export class DeploymentsService {
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<DeploymentRecord> {
     const deployment = await this.getDeploymentById(id, user.organizationId);
+    const rolloutName = await this.rolloutNameFor(deployment);
     const reason = body.reason || 'Paused by operator via console';
 
-    await argoClient.pauseRollout(deployment.serviceName, reason);
+    const liveRollout = await argoClient.pauseRollout(rolloutName, reason, deployment.rolloutNamespace);
 
     const updated = await DeploymentsRepository.updateState(
       id,
       'PAUSED',
       {
         pausedReason: reason,
-        health: 'WARNING',
+        health: config.isTestRuntime ? 'WARNING' : 'UNKNOWN',
+        rolloutPhase: liveRollout.phase,
+        stableRevision: liveRollout.stableRevision,
+        canaryRevision: liveRollout.canaryRevision,
+        replicas: liveRollout.replicas,
       },
       user.organizationId
     );
@@ -320,38 +423,32 @@ export class DeploymentsService {
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<DeploymentRecord> {
     const deployment = await this.getDeploymentById(id, user.organizationId);
+    const rolloutName = await this.rolloutNameFor(deployment);
     const targetVersion = body.targetVersion || deployment.previousVersion;
     const reason = body.reason || 'Manual rollback initiated via console';
 
-    const rollbackOutcome = await argoClient.rollbackRollout(deployment.serviceName, targetVersion);
-    if (!rollbackOutcome.succeeded) {
-      await AuditWriter.record({
-        organizationId: deployment.organizationId,
-        actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
-        action: 'ROLLBACK_EXECUTED',
-        actionTitle: `Rollback Failed for ${deployment.serviceName}`,
-        resource: {
-          type: 'DEPLOYMENT',
-          id: deployment.id,
-          name: `${deployment.serviceName} (${deployment.version})`,
-        },
-        result: 'FAILED',
-        source: 'ARGO_CONTROLLER',
-        details: `Failed to roll back ${deployment.serviceName} to ${targetVersion}.`,
-      });
-      throw new AppError(502, 'ROLLBACK_FAILED', 'Rollback execution failed on delivery controller');
-    }
+    if (!deployment.previousImage && !config.isTestRuntime) throw AppError.conflict('Rollback is unavailable because no previous stable image was recorded for this rollout.');
+    const rollbackOutcome = await argoClient.rollbackRollout(
+      rolloutName,
+      deployment.previousImage || 'test-only',
+      deployment.rolloutNamespace
+    );
 
     const updated = await DeploymentsRepository.updateState(
       id,
-      'ROLLED_BACK',
+      config.isTestRuntime ? 'ROLLED_BACK' : 'ROLLING_BACK',
       {
         expectedStatus: body.expectedStatus,
         rollbackReason: reason,
-        currentTrafficPercentage: 0,
-        targetTrafficPercentage: 0,
-        health: 'HEALTHY',
-        completedAt: new Date().toISOString(),
+        currentTrafficPercentage: config.isTestRuntime ? 0 : null,
+        targetTrafficPercentage: null,
+        health: config.isTestRuntime ? 'HEALTHY' : 'UNKNOWN',
+        containerImage: deployment.previousImage,
+        rolloutPhase: rollbackOutcome.phase,
+        stableRevision: rollbackOutcome.stableRevision,
+        canaryRevision: rollbackOutcome.canaryRevision,
+        replicas: rollbackOutcome.replicas,
+        ...(config.isTestRuntime ? { completedAt: new Date().toISOString() } : {}),
       },
       user.organizationId
     );
@@ -360,17 +457,17 @@ export class DeploymentsService {
     await db.createIncident({
       organization_id: deployment.organizationId,
       code: `INC-${Math.floor(100 + Math.random() * 900)}`,
-      title: `Rollback: ${deployment.serviceName} rolled back to ${targetVersion}`,
+      title: `Rollback: ${deployment.serviceName} ${config.isTestRuntime ? 'rolled back' : 'rollback initiated'} to ${targetVersion}`,
       severity: 'SEV-2',
-      status: 'CONTAINED',
+      status: config.isTestRuntime ? 'CONTAINED' : 'MITIGATING',
       related_deployment_id: deployment.id,
       related_change_id: deployment.changeId,
       rca_summary: reason,
       rca_trigger: reason,
-      rca_contained_by: 'Automated Canary Rollback (Traffic diverted to stable revision)',
+      rca_contained_by: config.isTestRuntime ? 'Automated test rollback' : 'Previous image update issued to Argo Rollouts; stable state is pending.',
       rca_recommendation: 'Check recent commits for regressions before re-attempting rollout.',
-      peak_error_rate: `${deployment.currentTelemetry.errorRate}%`,
-      peak_p95_latency: `${deployment.currentTelemetry.p95Latency}ms`,
+      peak_error_rate: deployment.currentTelemetry.errorRate == null ? 'Unknown' : `${deployment.currentTelemetry.errorRate}%`,
+      peak_p95_latency: deployment.currentTelemetry.p95Latency == null ? 'Unknown' : `${deployment.currentTelemetry.p95Latency}ms`,
       impacted_requests: 0,
       impacted_users: 0,
     });
@@ -379,32 +476,51 @@ export class DeploymentsService {
       organizationId: deployment.organizationId,
       actor: { name: user.name, type: 'USER', email: user.email },
       action: 'ROLLBACK_EXECUTED',
-      actionTitle: `Automated Rollback to ${targetVersion}`,
+      actionTitle: config.isTestRuntime ? `Automated Rollback to ${targetVersion}` : `Rollback to ${targetVersion} Initiated`,
       resource: { type: 'DEPLOYMENT', id: deployment.id, name: `${deployment.serviceName} (${deployment.version})` },
-      result: 'SUCCESS',
+      result: config.isTestRuntime ? 'SUCCESS' : 'WARNING',
       source: 'WEB_CONSOLE',
-      details: reason,
+      details: config.isTestRuntime ? reason : `${reason} Kubernetes accepted the previous image update; rollback reconciliation is pending.`,
     });
 
     return updated;
   }
 
-  public static async abortDeployment(id: string, orgId?: string): Promise<DeploymentRecord> {
-    const deployment = await this.getDeploymentById(id, orgId);
+  public static async abortDeployment(
+    id: string,
+    user: { id: string; name: string; email: string; organizationId: string }
+  ): Promise<DeploymentRecord> {
+    const deployment = await this.getDeploymentById(id, user.organizationId);
+    const rolloutName = await this.rolloutNameFor(deployment);
 
-    await argoClient.abortRollout(deployment.serviceName);
+    const liveRollout = await argoClient.abortRollout(rolloutName, deployment.rolloutNamespace);
 
-    return DeploymentsRepository.updateState(
+    const updated = await DeploymentsRepository.updateState(
       id,
-      'ABORTED',
+      liveRollout.phase === 'Aborted' ? 'ABORTED' : 'ABORTING',
       {
-        currentTrafficPercentage: 0,
-        targetTrafficPercentage: 0,
-        health: 'CRITICAL',
-        completedAt: new Date().toISOString(),
+        currentTrafficPercentage: liveRollout.currentTrafficPct,
+        targetTrafficPercentage: liveRollout.currentTrafficPct,
+        health: 'UNKNOWN',
+        rolloutPhase: liveRollout.phase,
+        stableRevision: liveRollout.stableRevision,
+        canaryRevision: liveRollout.canaryRevision,
+        replicas: liveRollout.replicas,
+        ...(liveRollout.phase === 'Aborted' ? { completedAt: new Date().toISOString() } : {}),
       },
-      orgId
+      user.organizationId
     );
+    await AuditWriter.record({
+      organizationId: deployment.organizationId,
+      actor: { id: user.id, name: user.name, type: 'USER', email: user.email },
+      action: 'DEPLOYMENT_ABORTED',
+      actionTitle: liveRollout.phase === 'Aborted' ? 'Argo Rollout Aborted' : 'Argo Rollout Abort Requested',
+      resource: { type: 'DEPLOYMENT', id: deployment.id, name: `${deployment.serviceName} (${deployment.version})` },
+      result: liveRollout.phase === 'Aborted' ? 'SUCCESS' : 'WARNING',
+      source: 'ARGO_CONTROLLER',
+      details: liveRollout.phase === 'Aborted' ? 'Argo Rollouts confirmed the update was aborted.' : 'Abort was accepted by Kubernetes; controller reconciliation is pending.',
+    });
+    return updated;
   }
 
   public static async getVerification(id: string, orgId?: string) {

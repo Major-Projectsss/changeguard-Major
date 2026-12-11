@@ -393,7 +393,7 @@ describe('GitHub Webhook Payload Validation, Security & PR Lifecycle', () => {
     );
     assert.equal(resClosedMerged.statusCode, 200);
     const storedAfterMerge = await db.getChangeById(openBody.changeId, EXPLICIT_INTEGRATION_ORG);
-    assert.equal(storedAfterMerge?.status, 'DEPLOYED');
+    assert.equal(storedAfterMerge?.status, 'MERGED');
   });
 
   it('4. Unmapped repository is rejected with HTTP 400 and creates no Change record', async () => {

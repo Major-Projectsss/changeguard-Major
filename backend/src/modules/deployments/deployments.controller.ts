@@ -8,8 +8,12 @@ import {
 } from './deployments.types.js';
 
 export class DeploymentsController {
+  public static async getProviderStatus(_request: FastifyRequest, reply: FastifyReply) {
+    return reply.status(200).send({ data: await DeploymentsService.getProviderStatus() });
+  }
+
   public static async listDeployments(
-    request: FastifyRequest<{ Querystring: { environment?: string; status?: string; serviceId?: string } }>,
+    request: FastifyRequest<{ Querystring: { environment?: string; status?: string; serviceId?: string; changeId?: string } }>,
     reply: FastifyReply
   ) {
     const deployments = await DeploymentsService.listDeployments(request.user!.organizationId, request.query);
@@ -74,7 +78,7 @@ export class DeploymentsController {
   ) {
     const aborted = await DeploymentsService.abortDeployment(
       request.params.id,
-      request.user!.organizationId
+      request.user!
     );
     return reply.status(200).send({ data: aborted });
   }

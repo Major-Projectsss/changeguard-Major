@@ -12,7 +12,6 @@ import { VerificationSignals } from '../../components/deployments/VerificationSi
 import { DeploymentTimeline } from '../../components/deployments/DeploymentTimeline';
 import { DeploymentActions } from '../../components/deployments/DeploymentActions';
 import { LiveTelemetryChart } from '../../components/deployments/LiveTelemetryChart';
-import { SimulateFailureBanner } from '../../components/deployments/SimulateFailureBanner';
 import { useBackendReadiness } from '../../hooks/useBackendReadiness';
 import { isLiveMode } from '../../utils/dataSource';
 
@@ -24,10 +23,15 @@ export const DeploymentDetailPage: React.FC = () => {
     deployment,
     loading,
     error,
+    telemetryStatus,
+    telemetryMessage,
+    liveTelemetry,
+    liveSignals,
     refetch,
     promote,
     pause,
     rollback,
+    abort,
   } = useDeployment(id || '');
 
   if (loading) {
@@ -105,13 +109,6 @@ export const DeploymentDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Interactive Presentation Demo Failure Simulator Banner (Demo Mode only) */}
-      {!isLive && (
-        <SimulateFailureBanner
-          deploymentId={deployment.id}
-          status={deployment.status}
-        />
-      )}
 
       {/* Main Header / Production Control Room Bar */}
       <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
@@ -164,7 +161,15 @@ export const DeploymentDetailPage: React.FC = () => {
         currentPercentage={deployment.currentTrafficPercentage}
         targetPercentage={deployment.targetTrafficPercentage}
         status={deployment.status}
+        progressionMode={deployment.progressionMode}
+        replicas={deployment.replicas}
       />
+      {deployment.rolloutName && <div className="bg-white border border-slate-200/80 rounded-card px-4 py-3 shadow-card text-xs font-mono text-slate-600 grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <span>Argo Rollout: <strong className="text-slate-900">{deployment.rolloutName}</strong> · namespace {deployment.rolloutNamespace}</span>
+        <span>Provider: <strong className="text-slate-900">{deployment.providerStatus || 'Unknown'}</strong> · telemetry: <strong className="text-slate-900">{telemetryStatus}</strong></span>
+        <span>Stable revision: <strong className="text-slate-900">{deployment.stableRevision || 'Unknown'}</strong></span>
+        <span>Canary revision: <strong className="text-slate-900">{deployment.canaryRevision || 'Unknown'}</strong> · phase {deployment.rolloutPhase || 'Unknown'}</span>
+      </div>}
 
       {/* Operator Control Actions */}
       <DeploymentActions
@@ -172,6 +177,7 @@ export const DeploymentDetailPage: React.FC = () => {
         onPromote={promote}
         onPause={pause}
         onRollback={rollback}
+        onAbort={abort}
       />
 
       {/* Live Health Telemetry Cards */}
@@ -180,32 +186,28 @@ export const DeploymentDetailPage: React.FC = () => {
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 font-mono">
             Production Telemetry Health Snapshot
           </h3>
-          <span className="text-[11px] font-mono text-slate-500">
-            {isLive
-              ? deployment.telemetryHistory.length > 0
-                ? 'Stored Telemetry Snapshot'
-                : 'No External Telemetry Connected'
-              : 'Simulated Prometheus Telemetry'}
-          </span>
+          <span className="text-[11px] font-mono text-slate-500">{telemetryStatus === 'LIVE_VERIFIED' ? 'Live Prometheus' : telemetryStatus}</span>
         </div>
-        <TelemetryCards
-          errorRate={deployment.currentTelemetry.errorRate}
-          p95Latency={deployment.currentTelemetry.p95Latency}
-          requestsPerMinute={deployment.currentTelemetry.requestsPerMinute}
-          cpuUtilization={deployment.currentTelemetry.cpuUtilization}
-          memoryUtilization={deployment.currentTelemetry.memoryUtilization}
-        />
+        {telemetryStatus === 'LIVE_VERIFIED' ? <TelemetryCards
+          errorRate={liveTelemetry!.errorRate}
+          p95Latency={liveTelemetry!.p95Latency}
+          requestsPerMinute={liveTelemetry!.requestsPerMinute}
+          cpuUtilization={liveTelemetry?.cpuUtilization}
+          memoryUtilization={liveTelemetry?.memoryUtilization}
+        /> : <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+          Live telemetry is unavailable. {telemetryMessage || 'Configure and verify a Prometheus endpoint to view telemetry values.'}
+        </div>}
       </div>
 
       {/* Telemetry Chart */}
-      <LiveTelemetryChart telemetryHistory={deployment.telemetryHistory} />
+      {telemetryStatus === 'LIVE_VERIFIED' && <LiveTelemetryChart telemetryHistory={deployment.telemetryHistory.filter(sample => sample.telemetryStatus === 'LIVE_VERIFIED')} />}
 
       {/* Grid: Verification Signals & Execution Timeline */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <VerificationSignals
-          signals={deployment.signals}
-          sourceLabel={isLive ? 'Stored Verification Signals' : 'Prometheus Telemetry Stream'}
-        />
+        {telemetryStatus === 'LIVE_VERIFIED' ? <VerificationSignals
+          signals={liveSignals}
+          sourceLabel="Live Prometheus Verification"
+        /> : <div className="p-4 bg-white border border-slate-200 rounded-card text-xs text-slate-500">Verification signals are unavailable until live Prometheus data is verified.</div>}
         <DeploymentTimeline timeline={deployment.timeline} />
       </div>
     </div>

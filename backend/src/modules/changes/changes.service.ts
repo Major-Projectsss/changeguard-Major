@@ -1,10 +1,10 @@
-import crypto from 'node:crypto';
 import { db } from '../../db/index.js';
 import { AppError } from '../../errors/AppError.js';
 import { AuditWriter } from '../../services/auditWriter.js';
 import { PolicyEngine } from '../../services/policyEngine.js';
 import { RiskScoringEngine } from '../../services/riskScorer.js';
 import { ChangesRepository } from './changes.repository.js';
+import { githubAppClient } from '../../services/githubAppClient.js';
 import { AnalyzeChangeBody, ChangeRecord, ListChangesQuery } from './changes.types.js';
 
 export class ChangesService {
@@ -17,6 +17,7 @@ export class ChangesService {
       riskLevel: query.riskLevel,
       repository: query.repository,
       environment: query.environment,
+      q: query.q,
       page: pageNum,
       limit: limitNum,
     });
@@ -44,7 +45,33 @@ export class ChangesService {
     body: AnalyzeChangeBody,
     user: { id: string; name: string; email: string; organizationId: string }
   ): Promise<ChangeRecord> {
-    const { title, repository, authorName, files, sqlContent } = body;
+    const repository = body.repository.trim();
+    const [owner, repo] = repository.split('/');
+    const repoMapping = (await db.listGitHubRepositoryMappings(user.organizationId)).find(
+      (mapping) => mapping.fullName.toLowerCase() === repository.toLowerCase()
+    );
+    if (!repoMapping) {
+      throw AppError.forbidden(`Repository ${repository} is not registered for this organization.`);
+    }
+    const context = await githubAppClient.fetchPullRequestContext(
+      owner,
+      repo,
+      body.pullRequestNumber,
+      repoMapping.installationId
+    );
+    const { pullRequest } = context;
+    const files = context.files.map((file) => ({
+      filename: file.filename,
+      additions: file.additions,
+      deletions: file.deletions,
+      patch: file.patch,
+    }));
+    if (!files.length) {
+      throw AppError.conflict(`GitHub returned no changed files for ${repository} pull request #${pullRequest.number}.`);
+    }
+    const sqlContent = files.filter((file) => file.filename.endsWith('.sql')).map((file) => file.patch || '').join('\n');
+    const title = pullRequest.title;
+    const authorName = pullRequest.user.name || pullRequest.user.login;
     const blastInputs = await db.buildBlastRadiusInputs(user.organizationId, repository);
 
     const analysis = RiskScoringEngine.analyze(
@@ -53,7 +80,7 @@ export class ChangesService {
         repository,
         author: {
           name: authorName || user.name,
-          username: user.email.split('@')[0],
+          username: pullRequest.user.login,
         },
         files,
         sqlContent,
@@ -69,8 +96,11 @@ export class ChangesService {
       db.listPolicies(user.organizationId),
       db.getSettings(user.organizationId),
     ]);
+    const defaultEnvironment = (['PRODUCTION', 'STAGING', 'DEVELOPMENT'] as const).find(
+      (environment) => environment === orgSettings.general.defaultEnvironment
+    ) || 'PRODUCTION';
 
-    const prNumber = Math.floor(2000 + Math.random() * 8000);
+    const prNumber = pullRequest.number;
     const isSecuritySensitive = files.some((f) =>
       /\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(f.filename)
     );
@@ -103,22 +133,26 @@ export class ChangesService {
       status = 'AWAITING_REVIEW';
     }
 
-    const created = await ChangesRepository.create({
+    const { change: created } = await db.upsertChangeByRepoAndNumber(
+      user.organizationId,
+      repository,
+      prNumber,
+      {
       organization_id: user.organizationId,
       number: prNumber,
-      external_id: String(prNumber),
+      external_id: String(pullRequest.id),
       title,
       type: 'PULL_REQUEST',
       author: {
         name: authorName || user.name,
-        username: user.email.split('@')[0],
+        username: pullRequest.user.login,
       },
       repository,
       branch: {
-        source: 'feature-branch',
-        target: 'main',
+        source: pullRequest.head.ref,
+        target: pullRequest.base.ref,
       },
-      commitHash: crypto.randomUUID().replace(/-/g, '').slice(0, 10),
+      commitHash: pullRequest.head.sha,
       risk: {
         score: analysis.score,
         level: analysis.level,
@@ -135,7 +169,30 @@ export class ChangesService {
       additions: files.reduce((s, f) => s + f.additions, 0),
       deletions: files.reduce((s, f) => s + f.deletions, 0),
       status,
-      environment: 'PRODUCTION',
+      environment: defaultEnvironment,
+      diffs: context.diffs,
+      externalUrl: pullRequest.html_url,
+      github: {
+        body: pullRequest.body,
+        state: pullRequest.state,
+        merged: Boolean(pullRequest.merged || pullRequest.merged_at),
+        draft: Boolean(pullRequest.draft),
+        createdAt: pullRequest.created_at,
+        updatedAt: pullRequest.updated_at,
+        closedAt: pullRequest.closed_at,
+        mergedAt: pullRequest.merged_at,
+        baseSha: pullRequest.base.sha,
+        headSha: pullRequest.head.sha,
+      },
+      commits: context.commits.map((commit) => ({
+        sha: commit.sha,
+        message: commit.commit.message,
+        authorName: commit.commit.author?.name,
+        authorEmail: commit.commit.author?.email,
+        authoredAt: commit.commit.author?.date,
+        login: commit.author?.login,
+        avatarUrl: commit.author?.avatar_url,
+      })),
       policyEvaluation: {
         decision: policyEvalSummary.decision,
         reason: policyEvalSummary.reason,
@@ -151,12 +208,25 @@ export class ChangesService {
           triggeredRulesCount: e.triggeredRules.length,
         })),
       },
-    });
+      }
+    );
 
     for (const evalRec of policyEvalSummary.evaluations) {
       evalRec.changeId = created.id;
       await db.savePolicyEvaluation(evalRec);
     }
+
+    await AuditWriter.record({
+      organizationId: user.organizationId,
+      actor: { id: user.id, name: user.name, email: user.email, type: 'USER' },
+      action: 'PR_FETCHED',
+      actionTitle: `Fetched PR #${created.number} from GitHub`,
+      resource: { type: 'CHANGE', id: created.id, name: created.title },
+      result: 'SUCCESS',
+      source: 'WEB_CONSOLE',
+      details: `Retrieved ${files.length} changed file(s) and ${context.commits.length} commit(s) from ${repository}.`,
+      metadata: { repository, prNumber: created.number, filesCount: files.length, commitsCount: context.commits.length, headSha: pullRequest.head.sha },
+    });
 
     await AuditWriter.record({
       organizationId: user.organizationId,

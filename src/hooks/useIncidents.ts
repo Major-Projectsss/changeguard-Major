@@ -1,5 +1,5 @@
+
 import { useState, useEffect, useCallback } from 'react';
-import { useSimulation } from '../context/SimulationContext';
 import { Incident } from '../types/incident';
 import {
   incidentsService,
@@ -8,76 +8,49 @@ import {
   UpdateIncidentStatusPayload,
   UpdateIncidentRcaPayload,
 } from '../services/incidents.service';
-import { isLiveMode } from '../utils/dataSource';
 
 export function useIncidents(params?: ListIncidentsParams) {
-  const simulation = useSimulation();
-  const live = isLiveMode();
-
-  const [liveIncidents, setLiveIncidents] = useState<Incident[]>([]);
-  const [createdDemoIncidents, setCreatedDemoIncidents] = useState<Incident[]>([]);
-  const [loading, setLoading] = useState<boolean>(live);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
   const fetchIncidents = useCallback(async () => {
-    if (!isLiveMode()) {
-      setLoading(false);
-      setError(null);
-      return;
-    }
-
     try {
       setLoading(true);
       setError(null);
+
       const data = await incidentsService.getIncidents(params);
-      setLiveIncidents(data || []);
+      setIncidents(data || []);
     } catch (err: unknown) {
-      console.error('[useIncidents] Failed to fetch incidents from API:', err);
+      console.error('[useIncidents] Failed to fetch incidents:', err);
       setError(err instanceof Error ? err : new Error(String(err)));
-      setLiveIncidents([]);
+      setIncidents([]);
     } finally {
       setLoading(false);
     }
   }, [params?.severity, params?.status]);
 
   useEffect(() => {
-    fetchIncidents();
+    void fetchIncidents();
 
-    const handleModeChange = () => {
-      fetchIncidents();
-    };
+    window.addEventListener('cg:data-source-change', fetchIncidents);
 
-    window.addEventListener('cg:data-source-change', handleModeChange);
     return () => {
-      window.removeEventListener('cg:data-source-change', handleModeChange);
+      window.removeEventListener('cg:data-source-change', fetchIncidents);
     };
   }, [fetchIncidents]);
 
   const createIncident = useCallback(
     async (payload: CreateIncidentPayload): Promise<Incident> => {
       const created = await incidentsService.createIncident(payload);
-      if (isLiveMode()) {
-        setLiveIncidents(prev => [created, ...prev]);
-      } else {
-        setCreatedDemoIncidents(prev => [created, ...prev]);
-      }
+      setIncidents(prev => [created, ...prev]);
       return created;
     },
     []
   );
 
-  if (!live) {
-    return {
-      incidents: [...createdDemoIncidents, ...simulation.incidents],
-      loading: false,
-      error: null,
-      refetch: () => Promise.resolve(),
-      createIncident,
-    };
-  }
-
   return {
-    incidents: liveIncidents,
+    incidents,
     loading,
     error,
     refetch: fetchIncidents,
@@ -86,59 +59,48 @@ export function useIncidents(params?: ListIncidentsParams) {
 }
 
 export function useIncident(id: string) {
-  const simulation = useSimulation();
-  const live = isLiveMode();
-
-  const [liveIncident, setLiveIncident] = useState<Incident | undefined>(undefined);
-  const [demoOverride, setDemoOverride] = useState<Incident | undefined>(undefined);
-  const [loading, setLoading] = useState<boolean>(live);
+  const [incident, setIncident] = useState<Incident | undefined>();
+  const [loading, setLoading] = useState(Boolean(id));
   const [error, setError] = useState<Error | null>(null);
 
   const fetchIncident = useCallback(async () => {
-    if (!id) return;
-
-    if (!isLiveMode()) {
+    if (!id) {
+      setIncident(undefined);
       setLoading(false);
-      setError(null);
       return;
     }
 
     try {
       setLoading(true);
       setError(null);
+
       const data = await incidentsService.getIncidentById(id);
-      setLiveIncident(data);
+      setIncident(data);
     } catch (err: unknown) {
       console.error(`[useIncident] Failed to fetch incident ${id}:`, err);
       setError(err instanceof Error ? err : new Error(String(err)));
-      setLiveIncident(undefined);
+      setIncident(undefined);
     } finally {
       setLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
-    fetchIncident();
+    void fetchIncident();
 
-    const handleModeChange = () => {
-      fetchIncident();
-    };
+    window.addEventListener('cg:data-source-change', fetchIncident);
 
-    window.addEventListener('cg:data-source-change', handleModeChange);
     return () => {
-      window.removeEventListener('cg:data-source-change', handleModeChange);
+      window.removeEventListener('cg:data-source-change', fetchIncident);
     };
   }, [fetchIncident]);
 
   const updateStatus = useCallback(
     async (payload: UpdateIncidentStatusPayload): Promise<Incident | undefined> => {
       if (!id) return undefined;
+
       const updated = await incidentsService.updateStatus(id, payload);
-      if (isLiveMode()) {
-        setLiveIncident(updated);
-      } else {
-        setDemoOverride(updated);
-      }
+      setIncident(updated);
       return updated;
     },
     [id]
@@ -147,38 +109,16 @@ export function useIncident(id: string) {
   const updateRca = useCallback(
     async (payload: UpdateIncidentRcaPayload): Promise<Incident | undefined> => {
       if (!id) return undefined;
+
       const updated = await incidentsService.updateRca(id, payload);
-      if (isLiveMode()) {
-        setLiveIncident(updated);
-      } else {
-        setDemoOverride(updated);
-      }
+      setIncident(updated);
       return updated;
     },
     [id]
   );
 
-  if (!live) {
-    const demoFound =
-      demoOverride ||
-      simulation.incidents.find(
-        i =>
-          i.id === id ||
-          i.code.toLowerCase() === id.toLowerCase() ||
-          i.code.toLowerCase() === `inc-${id.toLowerCase()}`
-      );
-    return {
-      incident: demoFound,
-      loading: false,
-      error: null,
-      refetch: () => Promise.resolve(),
-      updateStatus,
-      updateRca,
-    };
-  }
-
   return {
-    incident: liveIncident,
+    incident,
     loading,
     error,
     refetch: fetchIncident,

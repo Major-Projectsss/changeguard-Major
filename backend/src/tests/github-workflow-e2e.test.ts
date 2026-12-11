@@ -543,7 +543,7 @@ describe('End-to-End GitHub App, MongoDB Persistence, Risk, Policy, Deployment &
         payload: whPayload,
       });
 
-      assert.equal(whRes.statusCode, 200);
+      assert.equal(whRes.statusCode, 200, whRes.body);
       const whBody = whRes.json();
       assert.equal(whBody.status, 'processed');
       assert.equal(whBody.policyDecision, 'PAUSE');

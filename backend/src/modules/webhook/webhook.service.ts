@@ -346,11 +346,19 @@ export class WebhookService {
     if (action === 'closed') {
       const existing = await db.findChangeByRepoAndNumber(orgId, repoName, prNumber);
       const isMerged = Boolean(pr.merged || pr.merged_at);
-      const nextStatus: DbChange['status'] = isMerged ? 'DEPLOYED' : 'REJECTED';
+      const nextStatus: DbChange['status'] = isMerged ? 'MERGED' : 'REJECTED';
 
       let updatedChangeId: string | undefined;
       if (existing) {
-        const updated = await db.updateChangeStatus(existing.id, nextStatus, orgId);
+        const updated = await db.updateChangeStatus(existing.id, nextStatus, orgId, {
+          body: typeof pr.body === 'string' ? pr.body : existing.github?.body,
+          state: 'closed',
+          merged: isMerged,
+          closedAt: pr.closed_at || existing.github?.closedAt,
+          mergedAt: pr.merged_at || existing.github?.mergedAt,
+          updatedAt: pr.updated_at || new Date().toISOString(),
+          headSha: pr.head?.sha || existing.github?.headSha || existing.commitHash,
+        });
         updatedChangeId = updated?.id;
       }
 
@@ -381,7 +389,7 @@ export class WebhookService {
         result: isMerged ? 'SUCCESS' : 'WARNING',
         source: 'GITHUB_WEBHOOK',
         details: isMerged
-          ? `Pull request #${prNumber} merged; Change status updated to DEPLOYED.`
+          ? `Pull request #${prNumber} merged; its merge state was recorded. Deployment status remains independent.`
           : `Pull request #${prNumber} closed without merge; Change status updated to REJECTED.`,
       });
 
@@ -610,7 +618,7 @@ export class WebhookService {
           source: fetchedPr.head.ref,
           target: fetchedPr.base.ref,
         },
-        commitHash: fetchedPr.head.sha.slice(0, 10),
+        commitHash: fetchedPr.head.sha,
         risk: {
           score: analysisOutput.score,
           level: analysisOutput.level,
@@ -641,6 +649,27 @@ export class WebhookService {
         environment: targetEnvironment,
         diffs,
         externalUrl: fetchedPr.html_url,
+        github: {
+          body: fetchedPr.body,
+          state: fetchedPr.state,
+          merged: Boolean(fetchedPr.merged || fetchedPr.merged_at),
+          draft: Boolean(fetchedPr.draft),
+          createdAt: fetchedPr.created_at,
+          updatedAt: fetchedPr.updated_at,
+          closedAt: fetchedPr.closed_at,
+          mergedAt: fetchedPr.merged_at,
+          baseSha: fetchedPr.base.sha,
+          headSha: fetchedPr.head.sha,
+        },
+        commits: prContext.commits.map((commit) => ({
+          sha: commit.sha,
+          message: commit.commit.message,
+          authorName: commit.commit.author?.name,
+          authorEmail: commit.commit.author?.email,
+          authoredAt: commit.commit.author?.date,
+          login: commit.author?.login,
+          avatarUrl: commit.author?.avatar_url,
+        })),
         policyEvaluation: {
           decision: policyEvalSummary.decision,
           reason: policyEvalSummary.reason,

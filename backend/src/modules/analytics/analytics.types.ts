@@ -1,6 +1,8 @@
 import { DoraMetrics, RiskCalibrationPoint } from '../../types/shared.js';
 
 export interface AnalyticsSummary {
+  pullRequestCount: number;
+  highRiskPullRequestCount: number;
   deploymentRiskAverage: number;
   deploymentRiskTrend: number;
   activeRolloutsCount: number;

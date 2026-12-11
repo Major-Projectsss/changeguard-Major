@@ -71,6 +71,14 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function normalizeRepositoryName(value?: string): string {
+  return (value || '')
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .toLowerCase();
+}
+
 export interface DbUser {
   id: string;
   organization_id: string;
@@ -123,6 +131,7 @@ export interface DbChange {
   organization_id: string;
   number: number;
   external_id: string;
+  repositoryKey?: string;
   title: string;
   type: 'PULL_REQUEST' | 'COMMIT' | 'INFRASTRUCTURE' | 'AI_GENERATED';
   author: {
@@ -217,6 +226,7 @@ export interface DbChange {
   | 'POLICY_BLOCKED'
   | 'CANARY_RECOMMENDED'
   | 'DEPLOYED'
+  | 'MERGED'
   | 'REJECTED';
   environment: 'PRODUCTION' | 'STAGING' | 'DEVELOPMENT';
   createdAt: string;
@@ -251,6 +261,27 @@ export interface DbChange {
     }>;
   };
   externalUrl?: string;
+  github?: {
+    body?: string | null;
+    state: 'open' | 'closed';
+    merged: boolean;
+    draft: boolean;
+    createdAt: string;
+    updatedAt: string;
+    closedAt?: string | null;
+    mergedAt?: string | null;
+    baseSha?: string;
+    headSha: string;
+  };
+  commits?: Array<{
+    sha: string;
+    message: string;
+    authorName?: string;
+    authorEmail?: string;
+    authoredAt?: string;
+    login?: string;
+    avatarUrl?: string;
+  }>;
 }
 
 export function createNeutralSettings(): OrgSettings {
@@ -291,11 +322,11 @@ export function createNeutralSettings(): OrgSettings {
 
 // ChangeGuard Database Layer: MongoDB Native Persistence with Clean Empty-State Defaults.
 // When MongoDB is connected, operations read/write directly to indexed MongoDB collections.
-// Demo seed data is loaded ONLY when ENABLE_DEMO_SEED=true or inside the isolated test harness.
+// Normal server startup always starts from an empty state. Fixtures are seeded only in tests
+// or by invoking the explicit seed command.
 class Database {
   private isMongoAvailable = false;
   private checked = false;
-  private initializedMongoSeed = false;
 
   public organizations: DbOrganization[] = [];
   public users: DbUser[] = [];
@@ -321,7 +352,7 @@ class Database {
 
   constructor() {
     this.initNeutralDefaults();
-    if (config.enableDemoSeed || config.isTestRuntime) {
+    if (config.isTestRuntime) {
       this.initDefaultSeed();
     }
   }
@@ -1228,10 +1259,6 @@ class Database {
         const mongo = await connectMongo();
         if (mongo) {
           this.isMongoAvailable = true;
-          if (!this.initializedMongoSeed && config.enableDemoSeed && !config.isTestRuntime) {
-            await this.syncMongoSeed();
-            this.initializedMongoSeed = true;
-          }
         }
       } catch (err) {
         if (isStrictMongoRequired()) {
@@ -2051,6 +2078,7 @@ class Database {
       riskLevel?: string;
       repository?: string;
       environment?: string;
+      q?: string;
       page?: number;
       limit?: number;
     }
@@ -2068,6 +2096,16 @@ class Database {
         if (filters?.riskLevel) query['risk.level'] = filters.riskLevel;
         if (filters?.repository) query.repository = { $regex: filters.repository, $options: 'i' };
         if (filters?.environment) query.environment = filters.environment;
+        if (filters?.q?.trim()) {
+          const escaped = filters.q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          query.$or = [
+            { title: { $regex: escaped, $options: 'i' } },
+            { repository: { $regex: escaped, $options: 'i' } },
+            { 'author.name': { $regex: escaped, $options: 'i' } },
+            { 'author.username': { $regex: escaped, $options: 'i' } },
+            ...(Number.isInteger(Number(filters.q)) ? [{ number: Number(filters.q) }] : []),
+          ];
+        }
 
         const total = await col.countDocuments(query);
         const page = filters?.page || 1;
@@ -2096,6 +2134,11 @@ class Database {
     }
     if (filters?.environment) {
       items = items.filter((c) => c.environment === filters.environment);
+    }
+    if (filters?.q?.trim()) {
+      const needle = filters.q.trim().toLowerCase();
+      items = items.filter(c => String(c.number) === needle || c.title.toLowerCase().includes(needle) ||
+        c.repository.toLowerCase().includes(needle) || c.author.name.toLowerCase().includes(needle) || c.author.username.toLowerCase().includes(needle));
     }
 
     const total = items.length;
@@ -2131,23 +2174,23 @@ class Database {
 
   public async createChange(data: Omit<DbChange, 'id' | 'createdAt' | 'updatedAt'>): Promise<DbChange> {
     const now = new Date().toISOString();
+    const repositoryKey = data.repositoryKey || data.repository.trim().toLowerCase();
     const repoHash = crypto
       .createHash('sha1')
-      .update(`${data.organization_id}:${data.repository.toLowerCase()}:${data.number}`)
+      .update(`${data.organization_id}:${repositoryKey}:${data.number}`)
       .digest('hex')
       .slice(0, 6);
     const newChange: DbChange = {
       ...data,
+      repositoryKey,
       id: data.number ? `pr-${data.number}-${repoHash}` : `pr-${crypto.randomUUID().slice(0, 8)}`,
       createdAt: now,
       updatedAt: now,
     };
     if (isMongoConnected()) {
-      try {
-        await getChangesCollection()?.insertOne({ ...newChange } as any);
-      } catch (err) {
-        console.warn('[DB/Mongo] createChange error:', (err as Error).message);
-      }
+      const collection = getChangesCollection();
+      if (!collection) throw new Error('MongoDB changes collection is unavailable');
+      await collection.insertOne({ ...newChange } as any);
     }
     this.changes.unshift(newChange);
     return newChange;
@@ -2190,52 +2233,106 @@ class Database {
     prNumber: number,
     data: Omit<DbChange, 'id' | 'createdAt' | 'updatedAt'>
   ): Promise<{ change: DbChange; isUpdate: boolean }> {
+    const repositoryKey = repository.trim().toLowerCase();
     const existing = await this.findChangeByRepoAndNumber(orgId, repository, prNumber);
-    if (!existing) {
-      const created = await this.createChange(data);
-      return { change: created, isUpdate: false };
-    }
+    if (existing) {
+      const updated: DbChange = {
+        ...existing,
+        ...data,
+        repositoryKey,
+        id: existing.id,
+        organization_id: orgId,
+        createdAt: existing.createdAt,
+        updatedAt: new Date().toISOString(),
+      };
 
-    const updated: DbChange = {
-      ...existing,
-      ...data,
-      id: existing.id,
-      organization_id: orgId,
-      createdAt: existing.createdAt,
-      updatedAt: new Date().toISOString(),
-    };
-
-    const idx = this.changes.findIndex((c) => c.id === existing.id && c.organization_id === orgId);
-    if (idx >= 0) {
-      this.changes[idx] = updated;
-    } else {
-      this.changes.unshift(updated);
-    }
-
-    if (isMongoConnected()) {
-      try {
-        await getChangesCollection()?.updateOne(
+      if (isMongoConnected()) {
+        const collection = getChangesCollection();
+        if (!collection) throw new Error('MongoDB changes collection is unavailable');
+        const result = await collection.updateOne(
           { id: existing.id, organization_id: orgId },
-          { $set: updated }
+          { $set: updated as any }
         );
-      } catch (err) {
-        console.warn('[DB/Mongo] upsertChangeByRepoAndNumber error:', (err as Error).message);
+        if (result.matchedCount !== 1) {
+          throw new Error(`MongoDB Change ${existing.id} disappeared during update`);
+        }
       }
+
+      const idx = this.changes.findIndex((change) => change.id === existing.id && change.organization_id === orgId);
+      if (idx >= 0) this.changes[idx] = updated;
+      else this.changes.unshift(updated);
+      return { change: updated, isUpdate: true };
     }
 
-    return { change: updated, isUpdate: true };
+    const now = new Date().toISOString();
+    const idHash = crypto.createHash('sha1').update(`${orgId}:${repositoryKey}:${prNumber}`).digest('hex').slice(0, 6);
+    const id = `pr-${prNumber}-${idHash}`;
+    if (isMongoConnected()) {
+      const collection = getChangesCollection();
+      if (!collection) throw new Error('MongoDB changes collection is unavailable');
+      const filter = { organization_id: orgId, repositoryKey, number: prNumber };
+      let inserted = false;
+      try {
+        const writeResult = await collection.updateOne(
+          filter,
+          {
+            $set: { ...data, repositoryKey, updatedAt: now } as any,
+            // Identity fields are already present in the upsert filter and in
+            // $set. Do not also assign them via $setOnInsert (Mongo rejects
+            // the conflicting update paths).
+            $setOnInsert: { id, createdAt: now },
+          },
+          { upsert: true }
+        );
+        inserted = writeResult.upsertedCount === 1;
+      } catch (error) {
+        // A simultaneous delivery may win the unique index race. Re-read and
+        // update that same persisted record; propagate all other DB failures.
+        const raced = await collection.findOne(filter);
+        if (!raced) throw error;
+        await collection.updateOne(filter, { $set: { ...data, repositoryKey, updatedAt: now } as any });
+      }
+      const persisted = await collection.findOne(filter);
+      if (!persisted) throw new Error(`MongoDB did not return persisted PR ${repository}#${prNumber}`);
+      const change = cleanMongoDoc<DbChange>(persisted);
+      const idx = this.changes.findIndex((item) => item.id === change.id && item.organization_id === orgId);
+      if (idx >= 0) this.changes[idx] = change;
+      else this.changes.unshift(change);
+      return { change, isUpdate: !inserted };
+    }
+
+    const created = await this.createChange({ ...data, organization_id: orgId, repositoryKey });
+    return { change: created, isUpdate: false };
   }
 
-  public async updateChangeStatus(id: string, status: DbChange['status'], orgId: string): Promise<DbChange | null> {
+  public async updateChangeStatus(
+    id: string,
+    status: DbChange['status'],
+    orgId: string,
+    github?: Partial<NonNullable<DbChange['github']>>
+  ): Promise<DbChange | null> {
     const change = await this.getChangeById(id, orgId);
     if (!change) return null;
     change.status = status;
     change.updatedAt = new Date().toISOString();
+    if (github) {
+      change.github = {
+        body: change.github?.body,
+        state: change.github?.state || 'closed',
+        merged: change.github?.merged || false,
+        draft: change.github?.draft || false,
+        createdAt: change.github?.createdAt || change.createdAt,
+        updatedAt: github.updatedAt || change.github?.updatedAt || change.updatedAt,
+        headSha: github.headSha || change.github?.headSha || change.commitHash,
+        ...change.github,
+        ...github,
+      };
+    }
     if (isMongoConnected()) {
       try {
         await getChangesCollection()?.updateOne(
           { organization_id: orgId, $or: [{ id }, { id: `pr-${id}` }, { number: Number(id) || -1 }] },
-          { $set: { status, updatedAt: change.updatedAt } }
+          { $set: { status, updatedAt: change.updatedAt, ...(github ? { github: change.github } : {}) } }
         );
       } catch (err) {
         console.warn('[DB/Mongo] updateChangeStatus error:', (err as Error).message);
@@ -2456,15 +2553,29 @@ class Database {
     if (!record.organizationId || !record.organizationId.trim()) {
       throw new Error('PolicyEvaluationRecord requires a non-empty organizationId');
     }
-    this.policyEvaluations.unshift(record);
     if (isMongoConnected()) {
-      try {
-        await getPolicyEvaluationsCollection()?.insertOne({ ...record } as any);
-      } catch (err) {
-        console.warn('[DB/Mongo] savePolicyEvaluation error:', (err as Error).message);
-      }
+      const col = getPolicyEvaluationsCollection();
+      if (!col) throw new Error('MongoDB policy evaluations collection is unavailable');
+      const stableId = record.changeId
+        ? `peval-${crypto.createHash('sha256').update(`${record.organizationId}|${record.changeId}|${record.policyId}|${record.policyVersion}`).digest('hex').slice(0, 24)}`
+        : record.id;
+      const persisted = { ...record, id: stableId };
+      await col.updateOne(
+        { organizationId: record.organizationId, id: stableId },
+        { $set: persisted },
+        { upsert: true }
+      );
+      this.policyEvaluations = this.policyEvaluations.filter(item => item.id !== stableId);
+      this.policyEvaluations.unshift(persisted);
+      return persisted;
     }
-    return record;
+    const stableId = record.changeId
+      ? `peval-${crypto.createHash('sha256').update(`${record.organizationId}|${record.changeId}|${record.policyId}|${record.policyVersion}`).digest('hex').slice(0, 24)}`
+      : record.id;
+    const persisted = { ...record, id: stableId };
+    this.policyEvaluations = this.policyEvaluations.filter(item => item.id !== stableId);
+    this.policyEvaluations.unshift(persisted);
+    return persisted;
   }
 
   public async listPolicyEvaluations(
@@ -2864,7 +2975,7 @@ class Database {
   // --- Progressive Deployment Queries ---
   public async listDeployments(
     orgId: string,
-    filters?: { environment?: string; status?: string; serviceId?: string }
+    filters?: { environment?: string; status?: string; serviceId?: string; changeId?: string }
   ): Promise<Deployment[]> {
     if (!orgId || !orgId.trim()) return [];
     const normalizedOrgId = orgId.trim();
@@ -2876,6 +2987,7 @@ class Database {
         if (filters?.environment) query.environment = filters.environment;
         if (filters?.status) query.status = filters.status;
         if (filters?.serviceId) query.serviceId = filters.serviceId;
+        if (filters?.changeId) query.changeId = filters.changeId;
         const docs = await col.find(query).toArray();
         return cleanMongoDocs<Deployment>(docs);
       }
@@ -2890,6 +3002,9 @@ class Database {
     }
     if (filters?.serviceId) {
       list = list.filter((d) => d.serviceId === filters.serviceId);
+    }
+    if (filters?.changeId) {
+      list = list.filter((d) => d.changeId === filters.changeId);
     }
     return list;
   }
@@ -2934,7 +3049,9 @@ class Database {
           id: `tl-${Date.now()}`,
           timestamp: now,
           timeFormatted: 'Just now',
-          title: `Rollout Initiated (${data.currentTrafficPercentage}% Traffic)`,
+          title: data.currentTrafficPercentage == null
+            ? 'Rollout Initiated (replica-based progression)'
+            : `Rollout Initiated (${data.currentTrafficPercentage}% Traffic)`,
           description: `Rollout created for ${data.serviceName} ${data.version}.`,
           type: 'INFO',
           actor: data.changeAuthor || 'ChangeGuard System',
@@ -2943,9 +3060,11 @@ class Database {
     };
     if (isMongoConnected()) {
       try {
-        await getDeploymentsCollection()?.insertOne({ ...dep } as any);
-      } catch (err) {
-        console.warn('[DB/Mongo] createDeployment error:', (err as Error).message);
+        const collection = getDeploymentsCollection();
+        if (!collection) throw new Error('Deployment collection is unavailable.');
+        await collection.insertOne({ ...dep } as any);
+      } catch {
+        throw new AppError(503, 'DEPLOYMENT_PERSISTENCE_FAILED', 'Kubernetes accepted the rollout, but ChangeGuard could not persist its deployment record.');
       }
     }
     this.deployments.unshift(dep);
@@ -3318,45 +3437,238 @@ class Database {
     return service;
   }
 
-  public async getImpactGraph(orgId: string, serviceId?: string): Promise<ImpactGraphResponse> {
-    const services = await this.listServices(orgId);
+  public async getImpactGraph(
+    orgId: string,
+    serviceId?: string,
+    changeId?: string
+  ): Promise<ImpactGraphResponse> {
+    const [services, approvedDiscoveries, changePage, deployments, incidents, repositoryMappings] = await Promise.all([
+      this.listServices(orgId),
+      this.listDependencyDiscoveries(orgId, { reviewStatus: 'APPROVED' }),
+      this.listChanges(orgId, { page: 1, limit: 1000 }),
+      this.listDeployments(orgId),
+      this.listIncidents(orgId),
+      this.listGitHubRepositoryMappings(orgId),
+    ]);
+    const changes = changePage.data;
+
     const nodesMap = new Map<string, ImpactGraphNode>();
     const edges: ImpactGraphEdge[] = [];
+    const edgeIds = new Set<string>();
+    const discoveredNodeIdsByService = new Map<string, Set<string>>();
 
-    for (const s of services) {
-      nodesMap.set(s.id, {
-        id: s.id,
-        name: s.name,
+    // Preserve the existing registered-service graph.
+    for (const service of services) {
+      nodesMap.set(service.id, {
+        id: service.id,
+        name: service.name,
         type: 'SERVICE',
-        tier: s.tier,
-        health: s.health,
-        currentErrorRate: `${s.telemetry.errorRate}%`,
-        blastRadiusScore: s.riskScore,
-        environment: s.environment,
-        ...(s.owner?.team ? { ownerTeam: s.owner.team } : {}),
+        tier: service.tier,
+        health: 'UNKNOWN',
+        currentErrorRate: 'N/A',
+        blastRadiusScore: service.riskScore,
+        environment: service.environment,
+        ...(service.owner?.team ? { ownerTeam: service.owner.team } : {}),
       });
 
-      for (const dep of s.dependencies || []) {
-        if (!nodesMap.has(dep.id)) {
-          nodesMap.set(dep.id, {
-            id: dep.id,
-            name: dep.name,
-            type: dep.type,
-            tier: dep.type === 'DATABASE' ? 'TIER_1' : 'TIER_2',
-            health: dep.health === 'DOWN' ? 'CRITICAL' : dep.health,
+      for (const dependency of service.dependencies || []) {
+        if (!nodesMap.has(dependency.id)) {
+          nodesMap.set(dependency.id, {
+            id: dependency.id,
+            name: dependency.name,
+            type: dependency.type,
+            tier: 'UNKNOWN',
+            health: 'UNKNOWN',
             currentErrorRate: 'N/A',
-            blastRadiusScore: dep.type === 'DATABASE' ? 90 : 50,
-            environment: s.environment,
+            blastRadiusScore: null,
+            environment: service.environment,
           });
         }
 
-        edges.push({
-          id: `edge-${s.id}-${dep.id}`,
-          source: s.id,
-          target: dep.id,
-          type: dep.type,
-          protocol: dep.protocol,
+        const edgeId = `edge-${service.id}-${dependency.id}`;
+        if (!edgeIds.has(edgeId)) {
+          edges.push({
+            id: edgeId,
+            source: service.id,
+            target: dependency.id,
+            type: dependency.type,
+            protocol: dependency.protocol,
+          });
+          edgeIds.add(edgeId);
+        }
+      }
+
+      for (const dependent of service.dependents || []) {
+        if (dependent.type !== 'SERVICE' || !services.some(item => item.id === dependent.id)) continue;
+        const edgeId = `edge-${dependent.id}-${service.id}`;
+        if (!edgeIds.has(edgeId)) {
+          edges.push({
+            id: edgeId,
+            source: dependent.id,
+            target: service.id,
+            type: 'SERVICE',
+            protocol: dependent.protocol,
+          });
+          edgeIds.add(edgeId);
+        }
+      }
+    }
+
+    // Only reviewed and approved infrastructure/service connections
+    // are included. Package imports and unresolved code modules are
+    // intentionally excluded because they are not runtime dependencies.
+    for (const discovery of approvedDiscoveries) {
+      const sourceService = services.find(
+        (service) => service.id === discovery.serviceId
+      );
+
+      if (!sourceService) continue;
+
+      let nodeType: ImpactGraphNode['type'];
+      let protocol: string;
+
+      switch (discovery.dependencyKind) {
+        case 'DATABASE':
+          nodeType = 'DATABASE';
+          protocol = 'PostgreSQL';
+          break;
+        case 'QUEUE':
+          nodeType = 'QUEUE';
+          protocol = 'Kafka';
+          break;
+        case 'CACHE':
+          nodeType = 'CACHE';
+          protocol = 'Redis';
+          break;
+        case 'HTTP_SERVICE':
+        case 'API_GATEWAY':
+          nodeType = 'API_GATEWAY';
+          protocol = 'REST';
+          break;
+        case 'THIRD_PARTY':
+          nodeType = 'THIRD_PARTY';
+          protocol = 'REST';
+          break;
+        default:
+          continue;
+      }
+
+      // Use a stable identity so the same discovered target is not
+      // duplicated when multiple source files identify it.
+      const nodeId = `discovered-${crypto
+        .createHash('sha256')
+        .update(
+          `${orgId}|${discovery.dependencyKind}|${discovery.target
+            .trim()
+            .toLowerCase()}`
+        )
+        .digest('hex')
+        .slice(0, 16)}`;
+
+      if (!nodesMap.has(nodeId)) {
+        nodesMap.set(nodeId, {
+          id: nodeId,
+          name: discovery.target,
+          type: nodeType,
+          tier: 'UNKNOWN',
+          health: 'UNKNOWN',
+          currentErrorRate: 'N/A',
+          blastRadiusScore: null,
+          environment: sourceService.environment,
         });
+      }
+
+      const edgeId = `edge-${sourceService.id}-${nodeId}`;
+      if (!edgeIds.has(edgeId)) {
+        edges.push({
+          id: edgeId,
+          source: sourceService.id,
+          target: nodeId,
+          type: nodeType,
+          protocol,
+        });
+        edgeIds.add(edgeId);
+      }
+
+      if (!discoveredNodeIdsByService.has(sourceService.id)) {
+        discoveredNodeIdsByService.set(sourceService.id, new Set<string>());
+      }
+      discoveredNodeIdsByService.get(sourceService.id)!.add(nodeId);
+    }
+
+    // PR, file, deployment and incident nodes come only from persisted records.
+    const serviceIdsForRepository = (repository: string): string[] => {
+      const repositoryKey = normalizeRepositoryName(repository);
+      const matched = new Set(services
+        .filter(service => normalizeRepositoryName(service.repository) === repositoryKey)
+        .map(service => service.id));
+      const mapping = repositoryMappings.find(item => normalizeRepositoryName(item.fullName) === repositoryKey);
+      if (mapping?.serviceId && services.some(service => service.id === mapping.serviceId)) {
+        matched.add(mapping.serviceId);
+      }
+      return [...matched];
+    };
+
+    for (const change of changes) {
+      const prNodeId = `change:${change.id}`;
+      nodesMap.set(prNodeId, {
+        id: prNodeId, name: `#${change.number} ${change.title}`, type: 'PULL_REQUEST',
+        tier: 'UNKNOWN', health: 'UNKNOWN', currentErrorRate: 'N/A',
+        blastRadiusScore: change.risk.score, environment: change.environment,
+        url: change.externalUrl, repository: change.repository, number: change.number,
+        status: change.status, author: change.author.username || change.author.name,
+        riskScore: change.risk.score, changeId: change.id,
+      });
+      const repositoryServiceIds = serviceIdsForRepository(change.repository);
+      for (const file of change.diffs || []) {
+        const fileId = `file:${change.id}:${file.filename}`;
+        nodesMap.set(fileId, { id: fileId, name: file.filename, type: 'FILE', tier: 'UNKNOWN', health: 'UNKNOWN',
+          currentErrorRate: 'N/A', blastRadiusScore: null, environment: change.environment,
+          filePath: file.filename, changeId: change.id, repository: change.repository });
+        edges.push({ id: `edge:${prNodeId}:${fileId}`, source: prNodeId, target: fileId, type: 'FILE', protocol: 'CHANGED_FILE' });
+        for (const serviceId of repositoryServiceIds) {
+          edges.push({ id: `edge:${fileId}:${serviceId}`, source: fileId, target: serviceId, type: 'SERVICE', protocol: 'REPOSITORY_OWNERSHIP' });
+        }
+      }
+      for (const affected of change.impact.affectedServices || []) {
+        const affectedId = typeof affected === 'string' ? affected : affected?.id;
+        if (!affectedId || !services.some(service => service.id === affectedId)) continue;
+        const affectedEdgeId = `edge:${prNodeId}:${affectedId}`;
+        if (!edgeIds.has(affectedEdgeId)) {
+          edges.push({ id: affectedEdgeId, source: prNodeId, target: affectedId, type: 'PULL_REQUEST', protocol: 'AFFECTS' });
+          edgeIds.add(affectedEdgeId);
+        }
+      }
+    }
+
+    const knownChangeIds = new Set(changes.map(change => change.id));
+    for (const deployment of deployments) {
+      const hasRelatedIncident = incidents.some(incident => incident.relatedDeploymentId === deployment.id);
+      if ((!deployment.changeId || !knownChangeIds.has(deployment.changeId)) && !hasRelatedIncident) continue;
+      const id = `deployment:${deployment.id}`;
+      nodesMap.set(id, { id, name: deployment.id, type: 'DEPLOYMENT', tier: 'UNKNOWN',
+        health: 'UNKNOWN',
+        currentErrorRate: 'N/A', blastRadiusScore: null, environment: deployment.environment,
+        status: deployment.status, changeId: deployment.changeId, serviceId: deployment.serviceId });
+      if (deployment.changeId && knownChangeIds.has(deployment.changeId)) {
+        edges.push({ id: `edge:change:${deployment.changeId}:${id}`, source: `change:${deployment.changeId}`, target: id, type: 'DEPLOYMENT', protocol: 'DEPLOYED_AS' });
+      }
+      if (nodesMap.has(deployment.serviceId)) edges.push({ id: `edge:${id}:${deployment.serviceId}`, source: id, target: deployment.serviceId, type: 'DEPLOYMENT', protocol: 'TARGETS' });
+    }
+    for (const incident of incidents) {
+      const linked = Boolean((incident.relatedChangeId && knownChangeIds.has(incident.relatedChangeId)) ||
+        (incident.relatedDeploymentId && deployments.some(item => item.id === incident.relatedDeploymentId)) ||
+        (incident.affectedServices || []).some(id => services.some(service => service.id === id || service.name.toLowerCase() === id.toLowerCase())));
+      if (!linked) continue;
+      const id = `incident:${incident.id}`;
+      nodesMap.set(id, { id, name: `${incident.code} ${incident.title}`, type: 'INCIDENT', tier: 'UNKNOWN',
+        health: 'UNKNOWN',
+        currentErrorRate: 'N/A', blastRadiusScore: null, environment: 'N/A', status: incident.status });
+      if (incident.relatedChangeId && knownChangeIds.has(incident.relatedChangeId)) edges.push({ id: `edge:change:${incident.relatedChangeId}:${id}`, source: `change:${incident.relatedChangeId}`, target: id, type: 'INCIDENT', protocol: 'RELATED_TO' });
+      if (incident.relatedDeploymentId && deployments.some(item => item.id === incident.relatedDeploymentId)) edges.push({ id: `edge:deployment:${incident.relatedDeploymentId}:${id}`, source: `deployment:${incident.relatedDeploymentId}`, target: id, type: 'INCIDENT', protocol: 'RELATED_TO' });
+      for (const affectedService of incident.affectedServices || []) {
+        const service = services.find(item => item.id === affectedService || item.name.toLowerCase() === affectedService.toLowerCase());
+        if (service) edges.push({ id: `edge:${service.id}:${id}`, source: service.id, target: id, type: 'INCIDENT', protocol: 'AFFECTED_BY' });
       }
     }
 
@@ -3364,25 +3676,105 @@ class Database {
     let allEdges = edges;
 
     if (serviceId) {
-      const targetService = services.find((s) => s.id === serviceId || s.slug === serviceId);
+      const targetService = services.find(
+        (service) =>
+          service.id === serviceId || service.slug === serviceId
+      );
+
       if (targetService) {
         const relevantIds = new Set<string>([targetService.id]);
-        (targetService.dependencies || []).forEach((d: any) => relevantIds.add(d.id));
-        (targetService.dependents || []).forEach((d: any) => relevantIds.add(d.id));
 
-        allNodes = allNodes.filter((n) => relevantIds.has(n.id));
-        allEdges = allEdges.filter((e) => relevantIds.has(e.source) && relevantIds.has(e.target));
+        (targetService.dependencies || []).forEach((dependency) =>
+          relevantIds.add(dependency.id)
+        );
+        (targetService.dependents || []).forEach((dependent) =>
+          relevantIds.add(dependent.id)
+        );
+
+        discoveredNodeIdsByService
+          .get(targetService.id)
+          ?.forEach((id) => relevantIds.add(id));
+
+        for (const change of changes) {
+          if (change.impact.affectedServices.some(item => item.id === targetService.id)) {
+            relevantIds.add(`change:${change.id}`);
+            (change.diffs || []).forEach(file => relevantIds.add(`file:${change.id}:${file.filename}`));
+          }
+        }
+        for (const deployment of deployments) if (deployment.serviceId === targetService.id) relevantIds.add(`deployment:${deployment.id}`);
+        for (const incident of incidents) if ((incident.affectedServices || []).some(item => item === targetService.id || item.toLowerCase() === targetService.name.toLowerCase())) relevantIds.add(`incident:${incident.id}`);
+
+        allNodes = allNodes.filter((node) => relevantIds.has(node.id));
+        allEdges = allEdges.filter(
+          (edge) =>
+            relevantIds.has(edge.source) &&
+            relevantIds.has(edge.target)
+        );
       } else {
         allNodes = [];
         allEdges = [];
       }
     }
 
-    const totalServices = allNodes.filter((n) => n.type === 'SERVICE').length;
-    const tier1Services = allNodes.filter((n) => n.tier === 'TIER_1').length;
-    const criticalDatabases = allNodes.filter((n) => n.type === 'DATABASE').length;
-    const healthyCount = allNodes.filter((n) => n.health === 'HEALTHY').length;
-    const healthyPercentage = allNodes.length ? Math.round((healthyCount / allNodes.length) * 100) : 0;
+    if (changeId) {
+      const selected = changes.find(change => change.id === changeId || String(change.number) === changeId);
+      if (selected) {
+        const relevant = new Set<string>([`change:${selected.id}`]);
+        (selected.diffs || []).forEach(file => relevant.add(`file:${selected.id}:${file.filename}`));
+        const affectedServiceIds = (selected.impact.affectedServices || [])
+          .map(item => typeof item === 'string' ? item : item?.id)
+          .filter((id): id is string => Boolean(id) && services.some(service => service.id === id));
+        const rootServiceIds = new Set([
+          ...affectedServiceIds,
+          ...serviceIdsForRepository(selected.repository),
+        ]);
+        for (const id of rootServiceIds) relevant.add(id);
+
+        // Include registered upstream/downstream services and their recorded
+        // dependencies. Traversal follows only persisted graph edges.
+        const visitedServices = new Set<string>();
+        const serviceQueue = [...rootServiceIds];
+        while (serviceQueue.length) {
+          const currentId = serviceQueue.shift()!;
+          if (visitedServices.has(currentId)) continue;
+          visitedServices.add(currentId);
+          for (const edge of allEdges) {
+            if (edge.source !== currentId && edge.target !== currentId) continue;
+            if (['REPOSITORY_OWNERSHIP', 'CHANGED_FILE', 'AFFECTS', 'DEPLOYED_AS', 'TARGETS', 'RELATED_TO', 'AFFECTED_BY'].includes(edge.protocol)) continue;
+            const candidateIds = [edge.source, edge.target];
+            const adjacentNodes = candidateIds.map(id => nodesMap.get(id)).filter((node): node is ImpactGraphNode => Boolean(node));
+            if (!adjacentNodes.every(node => node.type === 'SERVICE' || ['DATABASE', 'QUEUE', 'API_GATEWAY', 'CACHE', 'THIRD_PARTY'].includes(node.type))) continue;
+            relevant.add(edge.source);
+            relevant.add(edge.target);
+            const adjacentId = edge.source === currentId ? edge.target : edge.source;
+            if (nodesMap.get(adjacentId)?.type === 'SERVICE' && !visitedServices.has(adjacentId)) {
+              serviceQueue.push(adjacentId);
+            }
+          }
+        }
+        for (const deployment of deployments) if (deployment.changeId === selected.id) relevant.add(`deployment:${deployment.id}`);
+        for (const incident of incidents) if (incident.relatedChangeId === selected.id || (incident.relatedDeploymentId && deployments.some(item => item.id === incident.relatedDeploymentId && item.changeId === selected.id))) relevant.add(`incident:${incident.id}`);
+        allNodes = allNodes.filter(node => relevant.has(node.id));
+        allEdges = allEdges.filter(edge => relevant.has(edge.source) && relevant.has(edge.target));
+      } else { allNodes = []; allEdges = []; }
+    }
+
+    const totalServices = allNodes.filter(
+      (node) => node.type === 'SERVICE'
+    ).length;
+    const tier1Services = allNodes.filter(
+      (node) => node.tier === 'TIER_1'
+    ).length;
+    const criticalDatabases = allNodes.filter(
+      (node) => node.type === 'DATABASE'
+    ).length;
+    const knownHealthNodes = allNodes.filter(node => node.health !== 'UNKNOWN');
+    const healthyCount = knownHealthNodes.filter(
+      (node) => node.health === 'HEALTHY'
+    ).length;
+    const healthyPercentage = knownHealthNodes.length
+      ? Math.round((healthyCount / knownHealthNodes.length) * 100)
+      : allNodes.length ? null : 0;
 
     return {
       nodes: allNodes,
@@ -3929,6 +4321,77 @@ class Database {
           item.organizationId === organizationId
       ) || null
     );
+  }
+
+
+  public async reviewDependencyDiscovery(
+    id: string,
+    orgId: string,
+    status: 'APPROVED' | 'REJECTED',
+    reviewedBy: string
+  ): Promise<DependencyDiscoveryRecord | null> {
+    if (!id?.trim() || !orgId?.trim() || !reviewedBy?.trim()) {
+      return null;
+    }
+
+    const organizationId = orgId.trim();
+    const dependencyId = id.trim();
+    const now = new Date().toISOString();
+
+    if (isMongoConnected()) {
+      const collection = getDependencyDiscoveriesCollection();
+      if (!collection) {
+        throw new Error('Dependency discovery collection unavailable');
+      }
+
+      await collection.updateOne(
+        {
+          id: dependencyId,
+          organizationId,
+          reviewStatus: 'PENDING',
+        },
+        {
+          $set: {
+            reviewStatus: status,
+            reviewedAt: now,
+            reviewedBy: reviewedBy.trim(),
+          },
+        }
+      );
+
+      const saved = await collection.findOne({
+        id: dependencyId,
+        organizationId,
+      });
+
+      return saved
+        ? cleanMongoDoc<DependencyDiscoveryRecord>(saved)
+        : null;
+    }
+
+    const index = this.dependencyDiscoveries.findIndex(
+      (item) =>
+        item.id === dependencyId &&
+        item.organizationId === organizationId
+    );
+
+    if (index === -1) return null;
+
+    const existing = this.dependencyDiscoveries[index];
+
+    if (existing.reviewStatus !== 'PENDING') {
+      return existing;
+    }
+
+    const updated: DependencyDiscoveryRecord = {
+      ...existing,
+      reviewStatus: status,
+      reviewedAt: now,
+      reviewedBy: reviewedBy.trim(),
+    };
+
+    this.dependencyDiscoveries[index] = updated;
+    return updated;
   }
 
   public async getRiskCalibration(orgId: string): Promise<RiskCalibrationPoint[]> {

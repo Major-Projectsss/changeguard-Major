@@ -150,6 +150,12 @@ export function formatDeploymentStatus(status: string): {
         badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
         dotClass: 'bg-emerald-600',
       };
+    case 'MERGED':
+      return {
+        label: 'Merged',
+        badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+        dotClass: 'bg-violet-600',
+      };
     default:
       return {
         label: status,

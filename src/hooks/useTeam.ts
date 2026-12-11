@@ -1,11 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { User, UserRole } from '../types/auth';
 import { teamService, InviteMemberPayload, InvitationSummary } from '../services/team.service';
-import { isLiveMode } from '../utils/dataSource';
 
 export function useTeam() {
-  const live = isLiveMode();
-
   const [members, setMembers] = useState<User[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<Error | null>(null);
@@ -19,9 +16,7 @@ export function useTeam() {
     } catch (err: unknown) {
       console.error('[useTeam] Failed to fetch team members:', err);
       setError(err instanceof Error ? err : new Error(String(err)));
-      if (isLiveMode()) {
-        setMembers([]);
-      }
+      setMembers([]);
     } finally {
       setLoading(false);
     }
@@ -42,19 +37,13 @@ export function useTeam() {
 
   const inviteMember = useCallback(async (payload: InviteMemberPayload): Promise<InvitationSummary | User> => {
     const result = await teamService.inviteMember(payload);
-    if (isLiveMode()) {
-      await fetchMembers();
-    } else if ('isActive' in result) {
-      setMembers(prev => [...prev, result]);
-    }
+    await fetchMembers();
     return result;
   }, [fetchMembers]);
 
   const resendInvitation = useCallback(async (invitationId: string): Promise<InvitationSummary> => {
     const result = await teamService.resendInvitation(invitationId);
-    if (isLiveMode()) {
-      await fetchMembers();
-    }
+    await fetchMembers();
     return result;
   }, [fetchMembers]);
 
@@ -71,7 +60,7 @@ export function useTeam() {
 
   return {
     members,
-    loading: live ? loading : false,
+    loading,
     error,
     refetch: fetchMembers,
     inviteMember,

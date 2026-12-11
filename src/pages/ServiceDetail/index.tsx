@@ -11,6 +11,7 @@ import {
 import { useService } from '../../hooks/useServices';
 import { useDeployments } from '../../hooks/useDeployments';
 import { useIncidents } from '../../hooks/useIncidents';
+import { useChanges } from '../../hooks/useChanges';
 import { RiskBadge } from '../../components/common/RiskBadge';
 import { Button } from '../../components/common/Button';
 import { Skeleton } from '../../components/common/Skeleton';
@@ -23,6 +24,7 @@ export const ServiceDetailPage: React.FC = () => {
   const { service, loading, error, refetch } = useService(id || '');
   const { deployments } = useDeployments();
   const { incidents } = useIncidents();
+  const { changes } = useChanges({ limit: 1000 });
 
   if (loading) {
     return (
@@ -82,8 +84,11 @@ export const ServiceDetailPage: React.FC = () => {
     d => d.serviceId === service.id || d.serviceName.toLowerCase() === service.name.toLowerCase()
   );
   const serviceIncidents = incidents.filter(
-    i => i.affectedServices.includes(service.name)
+    i => i.affectedServices.includes(service.name) || i.affectedServices.includes(service.id)
   );
+  const serviceChanges = changes.filter(change => change.impact.affectedServices.some(affected =>
+    affected.id === service.id || affected.name.toLowerCase() === service.name.toLowerCase()
+  ));
 
   return (
     <div className="space-y-6">
@@ -142,35 +147,35 @@ export const ServiceDetailPage: React.FC = () => {
       {/* Telemetry Snapshot Row */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
-          <span className="text-xs text-slate-500 font-medium block">Uptime SLA</span>
+          <span className="text-xs text-slate-500 font-medium block">Telemetry Source</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.uptimePercentage}%
+            {service.telemetrySource === 'LIVE_VERIFIED' ? 'Live' : 'Unavailable'}
           </span>
-          <span className="text-[10px] text-emerald-600 font-mono">30-day rolling</span>
+          <span className="text-[10px] text-slate-500 font-mono">{service.telemetryMessage || service.telemetrySource || 'No provider data'}</span>
         </div>
 
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
           <span className="text-xs text-slate-500 font-medium block">P95 Latency</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.telemetry.p95Latency}ms
+            {service.telemetrySource === 'LIVE_VERIFIED' && service.telemetry?.p95Latency != null ? `${service.telemetry.p95Latency}ms` : '—'}
           </span>
-          <span className="text-[10px] text-slate-400 font-mono">Baseline 160ms</span>
+          <span className="text-[10px] text-slate-400 font-mono">Prometheus p95</span>
         </div>
 
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
           <span className="text-xs text-slate-500 font-medium block">Error Rate</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.telemetry.errorRate}%
+            {service.telemetrySource === 'LIVE_VERIFIED' && service.telemetry?.errorRate != null ? `${service.telemetry.errorRate}%` : '—'}
           </span>
-          <span className="text-[10px] text-slate-400 font-mono">Threshold &lt; 1.0%</span>
+          <span className="text-[10px] text-slate-400 font-mono">Prometheus error rate</span>
         </div>
 
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
           <span className="text-xs text-slate-500 font-medium block">Throughput</span>
           <span className="text-xl font-bold font-mono text-slate-900 mt-1 block">
-            {service.telemetry.requestsPerSecond} rps
+            {service.telemetrySource === 'LIVE_VERIFIED' && service.telemetry?.requestsPerSecond != null ? `${service.telemetry.requestsPerSecond.toFixed(1)} rps` : '—'}
           </span>
-          <span className="text-[10px] text-slate-400 font-mono">Peak 420 rps</span>
+          <span className="text-[10px] text-slate-400 font-mono">Prometheus throughput</span>
         </div>
 
         <div className="p-4 bg-white border border-slate-200/80 rounded-card shadow-card">
@@ -187,6 +192,16 @@ export const ServiceDetailPage: React.FC = () => {
         dependencies={service.dependencies}
         dependents={service.dependents}
       />
+
+      <div className="space-y-3">
+        <h3 className="text-sm font-bold text-slate-900">Related Pull Requests ({serviceChanges.length})</h3>
+        {serviceChanges.length ? <div className="bg-white border border-slate-200/80 rounded-card p-3 space-y-2">
+          {serviceChanges.map(change => <Link key={change.id} to={`/changes/${change.id}`} className="block rounded-md border border-slate-100 px-3 py-2 hover:bg-slate-50">
+            <span className="text-xs font-mono text-brand-700">{change.repository} #{change.number}</span>
+            <span className="block text-sm text-slate-800">{change.title}</span>
+          </Link>)}
+        </div> : <p className="text-xs text-slate-500">No persisted PR impact relationship is recorded for this service.</p>}
+      </div>
 
       {/* Service Releases */}
       <div className="space-y-3">

@@ -75,7 +75,7 @@ export const PoliciesPage: React.FC = () => {
           <span className="text-xs font-mono text-slate-500 px-3 py-1 bg-white border border-slate-200 rounded-md shadow-2xs">
             Source:{' '}
             <strong className="text-brand-600 font-semibold">
-              {isLive ? 'Live API (Fastify + MongoDB)' : 'Simulation Demo Mode'}
+              {isLive ? 'Authenticated Backend API' : 'Unavailable'}
             </strong>
           </span>
           {isLive && (

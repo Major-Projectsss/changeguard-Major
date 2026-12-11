@@ -1,7 +1,5 @@
 import { Integration } from '../types/integration';
-import { mockIntegrations } from '../data/mockIntegrations';
 import { apiClient } from './apiClient';
-import { isLiveMode } from '../utils/dataSource';
 
 export interface IntegrationTestResult {
   connected?: boolean;
@@ -57,52 +55,19 @@ export interface WebhookDelivery {
 }
 
 class IntegrationsService {
-  private demoIntegrations: Integration[] = [...mockIntegrations];
-
   async getIntegrations(): Promise<Integration[]> {
-    if (isLiveMode()) {
-      return apiClient.get<Integration[]>('/integrations');
-    }
-    return Promise.resolve([...this.demoIntegrations]);
+    return apiClient.get<Integration[]>('/integrations');
   }
 
   async updateIntegration(id: string, updates: Partial<Integration>): Promise<Integration> {
-    if (isLiveMode()) {
-      return apiClient.patch<Integration>(`/integrations/${encodeURIComponent(id)}`, updates);
-    }
-
-    const idx = this.demoIntegrations.findIndex(i => i.id === id);
-    if (idx === -1) {
-      throw new Error(`Integration "${id}" not found in demo data.`);
-    }
-    this.demoIntegrations[idx] = {
-      ...this.demoIntegrations[idx],
-      ...updates,
-      lastSyncAt: 'Just now',
-    };
-    return Promise.resolve(this.demoIntegrations[idx]);
+    return apiClient.patch<Integration>(`/integrations/${encodeURIComponent(id)}`, updates);
   }
 
   async testIntegration(id: string): Promise<IntegrationTestResult> {
-    if (isLiveMode()) {
-      return apiClient.post<IntegrationTestResult>(`/integrations/${encodeURIComponent(id)}/test`);
-    }
-    return Promise.resolve({
-      connected: true,
-      ok: true,
-      latencyMs: 38,
-      message: 'Demo connector heartbeat verified.',
-    });
+    return apiClient.post<IntegrationTestResult>(`/integrations/${encodeURIComponent(id)}/test`);
   }
 
   async listGitHubRepositories(includeInstallationRepos = true): Promise<GitHubRepositoriesResponse> {
-    if (!isLiveMode()) {
-      return {
-        mapped: [],
-        availableFromGitHub: [],
-        githubAppConfigured: false,
-      };
-    }
     return apiClient.get<GitHubRepositoriesResponse>('/github/repositories', {
       params: { includeInstallationRepos: includeInstallationRepos ? 'true' : 'false' },
     });
@@ -116,16 +81,10 @@ class IntegrationsService {
     serviceId?: string;
     serviceName?: string;
   }): Promise<GitHubRepositoryMapping> {
-    if (!isLiveMode()) {
-      throw new Error('Repository registration is only available in Live API mode.');
-    }
     return apiClient.post<GitHubRepositoryMapping>('/github/repositories', payload);
   }
 
   async listWebhookDeliveries(): Promise<WebhookDelivery[]> {
-    if (!isLiveMode()) {
-      return [];
-    }
     return apiClient.get<WebhookDelivery[]>('/webhook/deliveries');
   }
 }

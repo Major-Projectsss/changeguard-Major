@@ -8,6 +8,7 @@ export class ChangesRepository {
       riskLevel?: string;
       repository?: string;
       environment?: string;
+      q?: string;
       page?: number;
       limit?: number;
     }

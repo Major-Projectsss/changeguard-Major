@@ -1,36 +1,29 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Bell, Check, ExternalLink, AlertTriangle, AlertOctagon, CheckCircle2, Info } from 'lucide-react';
+import { Bell, ExternalLink, AlertTriangle, AlertOctagon, CheckCircle2, Info } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { useSimulation, AppNotification } from '../../context/SimulationContext';
 import { useChanges } from '../../hooks/useChanges';
 import { useDeployments } from '../../hooks/useDeployments';
 import { useIncidents } from '../../hooks/useIncidents';
-import { isLiveMode } from '../../utils/dataSource';
 import { cn } from '../../utils/cn';
+
+interface AppNotification {
+  id: string;
+  title: string;
+  message: string;
+  type: 'INFO' | 'SUCCESS' | 'WARNING' | 'DANGER';
+  timestamp: string;
+  link?: string;
+  actionText?: string;
+}
 
 export const NotificationCenter: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
-  const [live, setLive] = useState(isLiveMode());
-  const [readLiveIds, setReadLiveIds] = useState<Set<string>>(new Set());
-  const {
-    notifications: demoNotifications,
-    markNotificationAsRead: markDemoRead,
-    clearAllNotifications: clearAllDemo,
-  } = useSimulation();
   const { changes } = useChanges();
   const { deployments } = useDeployments();
   const { incidents } = useIncidents();
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const syncMode = () => setLive(isLiveMode());
-    window.addEventListener('cg:data-source-change', syncMode);
-    return () => window.removeEventListener('cg:data-source-change', syncMode);
-  }, []);
-
   const liveNotifications = useMemo<AppNotification[]>(() => {
-    if (!live) return [];
-
     const items: AppNotification[] = [];
 
     for (const inc of incidents) {
@@ -42,7 +35,6 @@ export const NotificationCenter: React.FC = () => {
           message: `${inc.code}: ${inc.title}`,
           type: 'DANGER',
           timestamp: inc.startedAt || 'Active',
-          read: readLiveIds.has(id),
           link: `/incidents/${inc.id}`,
           actionText: 'Inspect Incident',
         });
@@ -55,10 +47,9 @@ export const NotificationCenter: React.FC = () => {
         items.push({
           id,
           title: dep.status === 'ROLLED_BACK' ? 'DEPLOYMENT ROLLED BACK' : 'ROLLOUT PAUSED',
-          message: `${dep.serviceName} (${dep.version}) is ${dep.status.toLowerCase().replace('_', ' ')} at ${dep.currentTrafficPercentage}% traffic.`,
+          message: `${dep.serviceName} (${dep.version}) is ${dep.status.toLowerCase().replace('_', ' ')}${dep.currentTrafficPercentage == null ? '' : ` at ${dep.currentTrafficPercentage}% traffic`}.`,
           type: dep.status === 'ROLLED_BACK' ? 'DANGER' : 'WARNING',
           timestamp: dep.startedAt || 'Recent',
-          read: readLiveIds.has(id),
           link: `/deployments/${dep.id}`,
           actionText: 'Open Control Room',
         });
@@ -78,7 +69,6 @@ export const NotificationCenter: React.FC = () => {
           message: `PR #${chg.number} (${chg.title}) scored ${chg.risk.score}/100.`,
           type: 'WARNING',
           timestamp: chg.createdAt || 'Pending',
-          read: readLiveIds.has(id),
           link: `/changes/${chg.id}`,
           actionText: 'Review Change',
         });
@@ -86,27 +76,9 @@ export const NotificationCenter: React.FC = () => {
     }
 
     return items.slice(0, 15);
-  }, [live, incidents, deployments, changes, readLiveIds]);
+  }, [incidents, deployments, changes]);
 
-  const notifications = live ? liveNotifications : demoNotifications;
-
-  const markNotificationAsRead = (id: string) => {
-    if (live) {
-      setReadLiveIds(prev => new Set(prev).add(id));
-    } else {
-      markDemoRead(id);
-    }
-  };
-
-  const clearAllNotifications = () => {
-    if (live) {
-      setReadLiveIds(new Set(liveNotifications.map(n => n.id)));
-    } else {
-      clearAllDemo();
-    }
-  };
-
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const notifications = liveNotifications;
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -143,9 +115,6 @@ export const NotificationCenter: React.FC = () => {
         title="Notifications"
       >
         <Bell size={16} />
-        {unreadCount > 0 && (
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-600 rounded-full ring-2 ring-white animate-pulse" />
-        )}
       </button>
 
       {isOpen && (
@@ -154,21 +123,7 @@ export const NotificationCenter: React.FC = () => {
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-slate-900">Notifications</span>
-              {unreadCount > 0 && (
-                <span className="px-1.5 py-0.2 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-[10px] font-mono font-medium">
-                  {unreadCount} new
-                </span>
-              )}
             </div>
-            {unreadCount > 0 && (
-              <button
-                onClick={clearAllNotifications}
-                className="text-[11px] text-slate-500 hover:text-slate-800 flex items-center gap-1 font-medium transition-colors"
-              >
-                <Check size={12} />
-                Mark all read
-              </button>
-            )}
           </div>
 
           {/* List */}
@@ -179,11 +134,7 @@ export const NotificationCenter: React.FC = () => {
               notifications.map(notif => (
                 <div
                   key={notif.id}
-                  className={cn(
-                    'p-3.5 flex gap-3 text-xs transition-colors hover:bg-slate-50/80',
-                    !notif.read ? 'bg-blue-50/20' : 'opacity-85'
-                  )}
-                  onClick={() => markNotificationAsRead(notif.id)}
+                  className="p-3.5 flex gap-3 text-xs transition-colors hover:bg-slate-50/80"
                 >
                   {getNotificationIcon(notif.type)}
                   <div className="flex-1 min-w-0">

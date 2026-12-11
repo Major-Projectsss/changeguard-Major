@@ -243,7 +243,7 @@ describe('Phase 4: MongoDB Architecture & Data Access Tests', () => {
     assert.ok(!output.includes('mongodb://'), 'Logs must never contain mongodb:// URI');
   });
 
-  test('Development and Demo modes fall back gracefully to in-memory store with sanitized logs', () => {
+  test('Normal development and production modes fail fast when MongoDB is unavailable', () => {
     const secretUser = 'devSecretUser';
     const secretPass = 'devSecretPass88';
     const unreachableUri = `mongodb://${secretUser}:${secretPass}@127.0.0.1:27998/changeguard`;
@@ -256,13 +256,19 @@ describe('Phase 4: MongoDB Architecture & Data Access Tests', () => {
         import { connectMongo, isMongoConnected } from './src/db/mongo.js';
         import { db } from './src/db/index.js';
         (async () => {
-          const conn = await connectMongo();
-          const ready = await db.isConnected();
-          console.log(JSON.stringify({ connIsNull: conn === null, isMongoConnected: isMongoConnected(), ready }));
+          try {
+            await connectMongo();
+            await db.isConnected();
+            process.exitCode = 2;
+          } catch (error) {
+            console.log(String(error));
+          }
         })();
       `;
 
-      const output = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      let output = '';
+      try {
+        output = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
         cwd: process.cwd(),
         env: {
           ...process.env,
@@ -272,18 +278,18 @@ describe('Phase 4: MongoDB Architecture & Data Access Tests', () => {
           MONGODB_SERVER_SELECTION_TIMEOUT_MS: '250',
           MONGODB_CONNECT_TIMEOUT_MS: '250',
         },
-        encoding: 'utf8',
-      });
+          encoding: 'utf8',
+        });
+      } catch (error) {
+        output = (error as Error & { stdout?: string; stderr?: string }).stdout || '';
+        output += (error as Error & { stderr?: string }).stderr || '';
+      }
 
-      const lines = output.trim().split(/\r?\n/);
-      const parsed = JSON.parse(lines[lines.length - 1]);
-      assert.strictEqual(parsed.connIsNull, true);
-      assert.strictEqual(parsed.isMongoConnected, false);
-      assert.strictEqual(parsed.ready, true);
-      assert.ok(!output.includes(secretUser), 'Fallback warning must not leak username');
-      assert.ok(!output.includes(secretPass), 'Fallback warning must not leak password');
-      assert.ok(!output.includes('127.0.0.1:27998'), 'Fallback warning must not leak host/port');
-      assert.ok(!output.includes('mongodb://'), 'Fallback warning must not leak mongodb:// URI');
+      assert.ok(output.includes('Fatal connection error'), 'Normal application modes must not start with volatile storage');
+      assert.ok(!output.includes(secretUser), 'Connection error must not leak username');
+      assert.ok(!output.includes(secretPass), 'Connection error must not leak password');
+      assert.ok(!output.includes('127.0.0.1:27998'), 'Connection error must not leak host/port');
+      assert.ok(!output.includes('mongodb://'), 'Connection error must not leak MongoDB URI');
     }
   });
 

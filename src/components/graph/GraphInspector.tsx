@@ -37,26 +37,34 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
 
       {/* Risk & Health Metrics */}
       <div className="p-3 bg-slate-50 border border-slate-200/60 rounded-lg space-y-2">
+        {node.type === 'PULL_REQUEST' && <div className="text-xs text-slate-600">
+          <div><span className="text-slate-400">Repository:</span> {node.repository}</div>
+          <div><span className="text-slate-400">Author:</span> {node.author || 'Unavailable'}</div>
+          <div><span className="text-slate-400">Status:</span> {node.entityStatus || 'Unavailable'}</div>
+        </div>}
+        {node.type === 'FILE' && <div className="text-xs text-slate-600 break-all">Changed file: {node.filePath}</div>}
         <div className="flex items-center justify-between text-xs">
           <span className="text-slate-500">Node Health:</span>
           <span className="inline-flex items-center gap-1 font-mono font-semibold text-slate-800">
             <span
               className={cn(
                 'w-1.5 h-1.5 rounded-full',
-                node.status === 'HEALTHY'
+                node.status === 'UNKNOWN'
+                  ? 'bg-slate-300'
+                  : node.status === 'HEALTHY'
                   ? 'bg-emerald-500'
                   : node.status === 'WARNING'
                   ? 'bg-amber-500'
                   : 'bg-rose-500'
               )}
             />
-            {node.status}
+            {node.status === 'UNKNOWN' ? 'Unavailable' : node.status}
           </span>
         </div>
 
         <div className="flex items-center justify-between text-xs">
           <span className="text-slate-500">Blast Radius Risk:</span>
-          <RiskBadge level={node.risk} score={node.riskScore} showScore size="sm" />
+          {node.riskScore == null || node.risk === 'UNKNOWN' ? <span className="text-slate-400">Unavailable</span> : <RiskBadge level={node.risk} score={node.riskScore} showScore size="sm" />}
         </div>
 
         <div className="flex items-center justify-between text-xs">
@@ -121,7 +129,12 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
           <span>{node.telemetrySummary}</span>
         </div>
 
-        {node.id.startsWith('srv-') && (
+        {node.type === 'PULL_REQUEST' && node.changeId && (
+          <Link to={`/changes/${node.changeId}`} className="block">
+            <Button variant="secondary" size="sm" className="w-full" icon={<ArrowRight size={13} />} iconPosition="right">Open Change Details</Button>
+          </Link>
+        )}
+        {node.type === 'SERVICE' && (
           <Link to={`/services/${node.id}`} className="block">
             <Button
               variant="secondary"
@@ -132,6 +145,16 @@ export const GraphInspector: React.FC<GraphInspectorProps> = ({ node, onClose })
             >
               Open Service Dashboard
             </Button>
+          </Link>
+        )}
+        {node.type === 'DEPLOYMENT' && (
+          <Link to={`/deployments/${node.id.replace(/^deployment:/, '')}`} className="block">
+            <Button variant="secondary" size="sm" className="w-full" icon={<ArrowRight size={13} />} iconPosition="right">Open Deployment</Button>
+          </Link>
+        )}
+        {node.type === 'INCIDENT' && (
+          <Link to={`/incidents/${node.id.replace(/^incident:/, '')}`} className="block">
+            <Button variant="secondary" size="sm" className="w-full" icon={<ArrowRight size={13} />} iconPosition="right">Open Incident</Button>
           </Link>
         )}
       </div>

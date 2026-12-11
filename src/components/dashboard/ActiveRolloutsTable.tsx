@@ -113,10 +113,10 @@ export const ActiveRolloutsTable: React.FC<ActiveRolloutsTableProps> = ({
                   <td className="py-3 px-3 min-w-[140px]">
                     <div className="space-y-1">
                       <div className="flex justify-between text-[11px] font-mono">
-                        <span className="text-slate-900 font-semibold">{dep.currentTrafficPercentage}%</span>
-                        <span className="text-slate-400">Target {dep.targetTrafficPercentage}%</span>
+                        <span className="text-slate-900 font-semibold">{dep.currentTrafficPercentage == null ? `${dep.replicas?.ready ?? '—'} replicas ready` : `${dep.currentTrafficPercentage}%`}</span>
+                        <span className="text-slate-400">{dep.currentTrafficPercentage == null ? 'Traffic split unavailable' : `Target ${dep.targetTrafficPercentage}%`}</span>
                       </div>
-                      <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      {dep.currentTrafficPercentage != null && <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
                         <div
                           className={cn(
                             'h-full rounded-full transition-all duration-500',
@@ -130,7 +130,7 @@ export const ActiveRolloutsTable: React.FC<ActiveRolloutsTableProps> = ({
                           )}
                           style={{ width: `${dep.currentTrafficPercentage}%` }}
                         />
-                      </div>
+                      </div>}
                     </div>
                   </td>
                   <td className="py-3 px-3">

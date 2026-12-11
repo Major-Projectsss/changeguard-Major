@@ -7,6 +7,7 @@ import { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.js';
 import { ImpactGraphService } from '../modules/impact-graph/impact-graph.service.js';
 import { BlastRadiusAnalyzer, DependencyEdge, ServiceNode } from '../services/blastRadius.js';
+import { db } from '../db/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,6 +45,18 @@ describe('Impact Graph & Service Dependency Endpoints', () => {
   });
 
   it('2. GET /api/v1/impact-graph returns API-backed service and dependency relationships', async () => {
+    await db.upsertChangeByRepoAndNumber('org-acme-primary-01', 'graph-test/repository', 9821, {
+      organization_id: 'org-acme-primary-01', number: 9821, external_id: '9821',
+      title: 'Persisted PR with a changed file', type: 'PULL_REQUEST',
+      author: { name: 'Graph Test', username: 'graph-test' }, repository: 'graph-test/repository',
+      branch: { source: 'feature/graph', target: 'main' }, commitHash: 'abcdef123456',
+      risk: { score: 23, level: 'LOW', confidence: 1, summary: 'Test fixture', reasons: [], factors: [] },
+      analysis: { overview: '', technicalDetails: '', identifiedRisks: [], recommendedVerification: '', generatedAt: new Date().toISOString() },
+      impact: { servicesCount: 0, databasesCount: 0, apisCount: 0, potentialUsersImpacted: 0, dependencyChain: [], overallScore: 0, affectedServices: [] },
+      historicalSimilarity: [], policyRecommendation: { strategy: 'CANARY', stages: [], verificationWindowMinutes: 0, requiredSignals: [], humanApprovalRequired: false, suggestedAction: 'APPROVE_POLICY' },
+      filesChangedCount: 1, additions: 1, deletions: 0, status: 'CANARY_RECOMMENDED', environment: 'STAGING',
+      diffs: [{ filename: 'src/graph.ts', status: 'ADDED', additions: 1, deletions: 0, riskHighlights: [], chunks: [] }],
+    } as any);
     const res = await app.inject({
       method: 'GET',
       url: '/api/v1/impact-graph',
@@ -61,6 +74,20 @@ describe('Impact Graph & Service Dependency Endpoints', () => {
       assert.ok(nodeIds.has(edge.source), `Edge source ${edge.source} exists in nodes`);
       assert.ok(nodeIds.has(edge.target), `Edge target ${edge.target} exists in nodes`);
     }
+
+    const pullRequestNode = graph.nodes.find((node: any) => node.type === 'PULL_REQUEST');
+    assert.ok(pullRequestNode, 'Graph includes Change records as pull request nodes');
+    assert.ok(graph.nodes.some((node: any) => node.type === 'FILE'), 'Graph includes files from persisted PR diffs');
+
+    const filteredRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/impact-graph?changeId=${encodeURIComponent(pullRequestNode.changeId)}`,
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(filteredRes.statusCode, 200);
+    const filteredGraph = filteredRes.json().data;
+    assert.ok(filteredGraph.nodes.some((node: any) => node.id === pullRequestNode.id));
+    assert.ok(filteredGraph.nodes.every((node: any) => node.type === 'PULL_REQUEST' || node.type === 'FILE' || node.type === 'SERVICE'));
   });
 
   it('3. GET /api/v1/impact-graph/:serviceId returns empty topology for unknown service ID', async () => {
@@ -187,7 +214,7 @@ describe('Impact Graph & Service Dependency Endpoints', () => {
     await assert.rejects(() => impactGraphService.getImpactGraph(), /Service unavailable|HTTP 503/);
   });
 
-  it('7. Simulation Demo Mode returns explicitly labelled demo graph topology and subgraph filtering', async () => {
+  it('7. A stored demo-mode preference cannot enable mock topology', async () => {
     const storage = new Map<string, string>([['cg_data_source', 'demo']]);
     (globalThis as any).localStorage = {
       getItem: (k: string) => storage.get(k) ?? null,
@@ -196,15 +223,6 @@ describe('Impact Graph & Service Dependency Endpoints', () => {
 
     const serviceUrl = new URL('../../../src/services/impactGraph.service.ts', import.meta.url).href;
     const { impactGraphService } = await import(serviceUrl);
-    const fullDemo = await impactGraphService.getImpactGraph();
-    assert.equal(fullDemo.nodes.length, 11);
-    assert.equal(fullDemo.edges.length, 13);
-    assert.ok(fullDemo.nodes.every((n: { telemetrySummary: string }) => n.telemetrySummary === 'Demo Simulation Mode'));
-
-    const subDemo = await impactGraphService.getImpactGraph('srv-search');
-    assert.deepEqual(
-      subDemo.nodes.map((n: { id: string }) => n.id).sort(),
-      ['db-es', 'gw-1', 'srv-search']
-    );
+    await assert.rejects(() => impactGraphService.getImpactGraph(), /Service unavailable|HTTP 503/);
   });
 });

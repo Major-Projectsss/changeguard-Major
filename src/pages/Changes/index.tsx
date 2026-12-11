@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { GitPullRequest, Filter, Plus, ShieldCheck, AlertCircle, RefreshCw } from 'lucide-react';
 import { useChanges } from '../../hooks/useChanges';
@@ -14,10 +14,13 @@ export const ChangesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTabParam = searchParams.get('tab') || 'all';
 
-  const { changes, loading, error, refetch } = useChanges();
+  const { changes, loading, error, refetch } = useChanges({ limit: 1000 });
   const isLive = isLiveMode();
 
   const [activeTab, setActiveTab] = useState(activeTabParam);
+  useEffect(() => {
+    setActiveTab(activeTabParam);
+  }, [activeTabParam]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRisk, setSelectedRisk] = useState<RiskLevel | 'ALL'>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<ChangeStatus | 'ALL'>('ALL');
@@ -95,7 +98,7 @@ export const ChangesPage: React.FC = () => {
           <span className="text-xs font-mono text-slate-500 px-3 py-1 bg-white border border-slate-200 rounded-md shadow-2xs">
             Ingestion:{' '}
             <strong className="text-brand-600 font-semibold">
-              {isLive ? 'Live API (Fastify + MongoDB)' : 'Simulation Demo Mode'}
+              {isLive ? 'Authenticated Backend API' : 'Unavailable'}
             </strong>
           </span>
           {isLive && (

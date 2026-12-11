@@ -174,6 +174,10 @@ export const ChangeDetailPage: React.FC = () => {
         </div>
       )}
 
+      <Link to={`/impact-graph?changeId=${encodeURIComponent(change.id)}`} className="inline-flex items-center text-xs font-medium text-brand-700 hover:underline">
+        View this PR in the Impact Graph →
+      </Link>
+
       {/* Main PR Header */}
       <div className="bg-white border border-slate-200/80 rounded-card p-6 shadow-card space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -238,6 +242,32 @@ export const ChangeDetailPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {(change.github?.body || (change.commits?.length || 0) > 0) && (
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {change.github?.body && (
+            <div className="bg-white border border-slate-200/80 rounded-card p-5 shadow-card">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700 font-mono mb-2">Pull Request Description</h2>
+              <p className="text-xs text-slate-600 whitespace-pre-wrap break-words">{change.github.body}</p>
+            </div>
+          )}
+          {(change.commits?.length || 0) > 0 && (
+            <div className="bg-white border border-slate-200/80 rounded-card p-5 shadow-card space-y-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700 font-mono">GitHub Commits ({change.commits!.length})</h2>
+              <ul className="divide-y divide-slate-100">
+                {change.commits!.map(commit => (
+                  <li key={commit.sha} className="py-2 first:pt-0 last:pb-0">
+                    <p className="text-xs text-slate-800 whitespace-pre-wrap">{commit.message}</p>
+                    <p className="mt-1 text-[10px] font-mono text-slate-500">
+                      {commit.sha.slice(0, 12)} · {commit.authorName || commit.login || 'Unknown author'}{commit.authoredAt ? ` · ${new Date(commit.authoredAt).toLocaleString()}` : ''}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Grid: Left Column (Risk Score, ChangeGuard Analysis, Risk Factors, Historical) & Right Column (Release Policy, Impact) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

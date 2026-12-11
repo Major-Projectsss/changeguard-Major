@@ -4,7 +4,7 @@ import { Deployment, DeploymentStatus } from '../../types/shared.js';
 export class DeploymentsRepository {
   public static async list(
     orgId: string,
-    filters?: { environment?: string; status?: string; serviceId?: string }
+    filters?: { environment?: string; status?: string; serviceId?: string; changeId?: string }
   ): Promise<Deployment[]> {
     return db.listDeployments(orgId, filters);
   }

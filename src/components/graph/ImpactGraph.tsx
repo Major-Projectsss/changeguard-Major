@@ -20,12 +20,14 @@ import { cn } from '../../utils/cn';
 
 interface ImpactGraphProps {
   serviceId?: string;
+  changeId?: string;
 }
 
-export const ImpactGraph: React.FC<ImpactGraphProps> = ({ serviceId }) => {
-  const { nodes, edges, metrics, loading, error, refetch } = useImpactGraph(serviceId);
+export const ImpactGraph: React.FC<ImpactGraphProps> = ({ serviceId, changeId }) => {
+  const { nodes, edges, metrics, loading, error, refetch } = useImpactGraph(serviceId, changeId);
   const [selectedNode, setSelectedNode] = useState<GraphNodeData | null>(null);
   const [zoomLevel, setZoomLevel] = useState(1);
+  const canvasHeight = Math.max(560, ...nodes.map(node => node.y + 100));
 
   useEffect(() => {
     if (nodes.length === 0) {
@@ -113,7 +115,7 @@ export const ImpactGraph: React.FC<ImpactGraphProps> = ({ serviceId }) => {
         <div className="p-3 bg-white border border-slate-200/80 rounded-card shadow-2xs">
           <span className="text-[11px] text-slate-500 font-medium block">Healthy Nodes</span>
           <span className="text-lg font-bold font-mono text-emerald-700">
-            {nodes.length > 0 ? `${metrics.healthyPercentage}%` : '--'}
+            {metrics.healthyPercentage === null ? 'Unknown' : nodes.length > 0 ? `${metrics.healthyPercentage}%` : '--'}
           </span>
         </div>
       </div>
@@ -190,8 +192,8 @@ export const ImpactGraph: React.FC<ImpactGraphProps> = ({ serviceId }) => {
             {/* SVG Interactive Canvas */}
             <div className="flex-1 relative overflow-auto border border-slate-100 rounded-lg bg-[#FAFBFC] min-h-[460px] flex items-center justify-center">
               <div
-                className="w-[820px] h-[560px] relative transition-transform duration-200 origin-center"
-                style={{ transform: `scale(${zoomLevel})` }}
+                className="w-[820px] relative transition-transform duration-200 origin-top-left"
+                style={{ height: canvasHeight, transform: `scale(${zoomLevel})` }}
               >
                 {/* SVG Connecting Edges */}
                 <svg className="absolute inset-0 w-full h-full pointer-events-none z-0">
@@ -281,7 +283,9 @@ export const ImpactGraph: React.FC<ImpactGraphProps> = ({ serviceId }) => {
                         <span
                           className={cn(
                             'w-2 h-2 rounded-full shrink-0',
-                            node.status === 'HEALTHY'
+                            node.status === 'UNKNOWN'
+                              ? 'bg-slate-300'
+                              : node.status === 'HEALTHY'
                               ? 'bg-emerald-500'
                               : node.status === 'WARNING'
                               ? 'bg-amber-500'
@@ -300,7 +304,7 @@ export const ImpactGraph: React.FC<ImpactGraphProps> = ({ serviceId }) => {
                               : 'text-slate-700'
                           )}
                         >
-                          {node.riskScore}/100
+                          {node.riskScore == null ? '—' : `${node.riskScore}/100`}
                         </span>
                       </div>
                     </div>

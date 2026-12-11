@@ -27,6 +27,7 @@ export interface GitHubPullRequestMetadata {
   title: string;
   body?: string | null;
   state: 'open' | 'closed';
+  draft?: boolean;
   merged?: boolean;
   html_url: string;
   created_at: string;

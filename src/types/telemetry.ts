@@ -12,6 +12,8 @@ export interface MetricSeries {
 }
 
 export interface AnalyticsSummary {
+  pullRequestCount: number;
+  highRiskPullRequestCount: number;
   deploymentRiskAverage: number;
   deploymentRiskTrend: number;
   activeRolloutsCount: number;

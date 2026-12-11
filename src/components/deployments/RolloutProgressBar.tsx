@@ -5,9 +5,11 @@ import { DeploymentStatus } from '../../types/deployment';
 
 interface RolloutProgressBarProps {
   stages: number[]; // [5, 25, 50, 100]
-  currentPercentage: number; // 42
-  targetPercentage: number;
+  currentPercentage: number | null;
+  targetPercentage: number | null;
   status: DeploymentStatus;
+  progressionMode?: 'REPLICA_BASED' | 'TRAFFIC_ROUTED';
+  replicas?: { desired: number | null; current: number | null; updated: number | null; ready: number | null; available: number | null };
 }
 
 export const RolloutProgressBar: React.FC<RolloutProgressBarProps> = ({
@@ -15,7 +17,10 @@ export const RolloutProgressBar: React.FC<RolloutProgressBarProps> = ({
   currentPercentage = 42,
   targetPercentage = 50,
   status,
+  progressionMode,
+  replicas,
 }) => {
+  const hasTrafficPercentage = currentPercentage != null && targetPercentage != null;
   const isPaused = status === 'PAUSED';
   const isRolledBack = status === 'ROLLED_BACK';
   const isPromoted = status === 'PROMOTED' || currentPercentage === 100;
@@ -25,34 +30,34 @@ export const RolloutProgressBar: React.FC<RolloutProgressBarProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 font-mono">
-            Traffic Progression & Canary Stages
+            {hasTrafficPercentage ? 'Traffic Progression & Canary Stages' : 'Rollout Progress'}
           </span>
           <div className="flex items-center gap-2 mt-0.5">
             <span className="text-xl font-extrabold text-slate-900 font-mono">
-              {currentPercentage}% Live Traffic Exposed
+              {hasTrafficPercentage ? `${currentPercentage}% Traffic Routed` : progressionMode === 'REPLICA_BASED' ? 'Replica-based progression' : 'Traffic split unavailable'}
             </span>
             {isPaused && (
               <span className="text-xs font-mono font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-300 animate-pulse">
-                PAUSED AT {currentPercentage}%
+                PAUSED{hasTrafficPercentage ? ` AT ${currentPercentage}%` : ''}
               </span>
             )}
             {isRolledBack && (
               <span className="text-xs font-mono font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-300">
-                TRAFFIC ROLLED BACK TO 0%
+                ROLLOUT ABORTED OR ROLLED BACK
               </span>
             )}
           </div>
         </div>
 
         <div className="flex items-center gap-3 font-mono text-xs text-slate-500">
-          <span>Target: <strong className="text-slate-900 font-bold">{targetPercentage}%</strong></span>
+          {hasTrafficPercentage && <span>Target: <strong className="text-slate-900 font-bold">{targetPercentage}%</strong></span>}
           <span>•</span>
           <span>Strategy: <strong className="text-brand-700 font-bold">CANARY</strong></span>
         </div>
       </div>
 
       {/* Visual Stage Checkpoints */}
-      <div className="relative pt-2 pb-1">
+      {hasTrafficPercentage ? <div className="relative pt-2 pb-1">
         {/* Continuous background bar */}
         <div className="h-3 w-full bg-slate-100 rounded-full overflow-hidden relative">
           <div
@@ -97,7 +102,10 @@ export const RolloutProgressBar: React.FC<RolloutProgressBarProps> = ({
             );
           })}
         </div>
-      </div>
+      </div> : <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-600">
+        {replicas ? `Replicas: ${replicas.ready ?? 'unknown'} ready / ${replicas.desired ?? 'unknown'} desired · ${replicas.updated ?? 'unknown'} updated · ${replicas.available ?? 'unknown'} available` : 'Replica counts are unavailable.'}
+        {progressionMode === 'REPLICA_BASED' && <span className="block mt-1 text-slate-500">Argo Rollouts is progressing by replicas. No traffic router is configured, so traffic percentages are not reported.</span>}
+      </div>}
     </div>
   );
 };

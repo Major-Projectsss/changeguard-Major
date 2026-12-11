@@ -69,4 +69,7 @@ export const config = {
   githubAppPrivateKey: process.env.GITHUB_APP_PRIVATE_KEY || '',
   githubAppPrivateKeyPath: (process.env.GITHUB_APP_PRIVATE_KEY_PATH || '').trim(),
   githubApiBaseUrl: (process.env.GITHUB_API_BASE_URL || 'https://api.github.com').replace(/\/+$/, ''),
+  kubernetesKubeconfig: (process.env.KUBECONFIG || '').trim(),
+  kubernetesContext: (process.env.KUBERNETES_CONTEXT || '').trim(),
+  argoRolloutsNamespace: (process.env.ARGO_ROLLOUTS_NAMESPACE || 'changeguard').trim(),
 };

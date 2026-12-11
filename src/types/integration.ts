@@ -29,4 +29,7 @@ export interface Integration {
     metricsRetentionDays?: number;
     channel?: string;
   };
+  connectionHealth?: string;
+  healthMessage?: string;
+  healthCheckedAt?: string;
 }

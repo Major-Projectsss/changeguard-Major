@@ -3,7 +3,7 @@ import { db } from '../db/index.js';
 import { AuditEvent, AuditActionType } from '../types/shared.js';
 
 export type AuditActorType = 'USER' | 'SYSTEM' | 'POLICY_ENGINE' | 'AI_AGENT';
-export type AuditResourceType = 'SERVICE' | 'DEPLOYMENT' | 'CHANGE' | 'POLICY' | 'INTEGRATION' | 'USER' | 'SETTING' | 'WEBHOOK';
+export type AuditResourceType = 'SERVICE' | 'DEPLOYMENT' | 'DEPENDENCY'| 'CHANGE' | 'POLICY' | 'INTEGRATION' | 'USER' | 'SETTING' | 'WEBHOOK';
 export type AuditResult = 'SUCCESS' | 'WARNING' | 'FAILED';
 export type AuditSource = 'WEB_CONSOLE' | 'POLICY_ENGINE' | 'GITHUB_WEBHOOK' | 'ARGO_CONTROLLER' | 'SIMULATION_CONTROLLER';
 

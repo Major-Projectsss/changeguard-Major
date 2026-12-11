@@ -5,8 +5,8 @@ export interface PrometheusTelemetry {
   errorRate: number; // percentage (e.g. 0.04)
   p95Latency: number; // ms (e.g. 180)
   requestsPerMinute: number;
-  cpuUtilization: number;
-  memoryUtilization: number;
+  cpuUtilization?: number;
+  memoryUtilization?: number;
   capturedAt: string;
   isStale: boolean;
   telemetryStatus?: 'LIVE_VERIFIED' | 'SIMULATED' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
@@ -129,7 +129,7 @@ export class PrometheusClient {
         this.queryScalar(endpoint, `sum(rate(http_requests_total{service="${safeSvc}"}[2m])) * 60`),
       ]);
 
-      if (errorRate === null && p95LatencySeconds === null && rps === null) {
+      if (errorRate === null || p95LatencySeconds === null || rps === null) {
         return {
           configured: true,
           source: 'UNAVAILABLE_ERROR',
@@ -141,11 +141,9 @@ export class PrometheusClient {
         configured: true,
         source: 'LIVE_VERIFIED',
         telemetry: {
-          errorRate: errorRate !== null ? parseFloat(errorRate.toFixed(3)) : 0,
-          p95Latency: p95LatencySeconds !== null ? Math.round(p95LatencySeconds * 1000) : 0,
-          requestsPerMinute: rps !== null ? Math.round(rps) : 0,
-          cpuUtilization: 0,
-          memoryUtilization: 0,
+          errorRate: parseFloat(errorRate.toFixed(3)),
+          p95Latency: Math.round(p95LatencySeconds * 1000),
+          requestsPerMinute: Math.round(rps),
           capturedAt: new Date().toISOString(),
           isStale: false,
           telemetryStatus: 'LIVE_VERIFIED',

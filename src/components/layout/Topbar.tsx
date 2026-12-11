@@ -1,26 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
-import {
-  Menu,
-  Search,
-  Command,
-  Play,
-  RefreshCw,
-  Flame,
-  Radio,
-  LogOut,
-  User as UserIcon,
-  Shield,
-  Check,
-  ChevronDown,
-} from 'lucide-react';
+import { Menu, Search, Command, LogOut, User as UserIcon, Shield, ChevronDown } from 'lucide-react';
 import { Breadcrumbs } from './Breadcrumbs';
 import { NotificationCenter } from './NotificationCenter';
-import { useSimulation } from '../../context/SimulationContext';
 import { useAuth } from '../../context/AuthContext';
 import { useBackendReadiness } from '../../hooks/useBackendReadiness';
 import { useSettings } from '../../hooks/useSettings';
-import { isLiveMode, setDataSourceMode } from '../../utils/dataSource';
-import { Button } from '../common/Button';
 import { cn } from '../../utils/cn';
 import { Link, useNavigate } from 'react-router-dom';
 
@@ -33,34 +17,17 @@ export const Topbar: React.FC<TopbarProps> = ({
   onMobileMenuToggle,
   onOpenCommandPalette,
 }) => {
-  const {
-    currentEnvironment,
-    isSimulatingFailure,
-    simulateFailure,
-    resetSimulationDemo,
-  } = useSimulation();
-
   const { user, logout } = useAuth();
   const { ready, error: readyError, loading: readyLoading } = useBackendReadiness();
   const { settings } = useSettings();
   const navigate = useNavigate();
 
-  const [isLive, setIsLive] = useState(isLiveMode());
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const syncMode = () => setIsLive(isLiveMode());
-    window.addEventListener('cg:data-source-change', syncMode);
-    return () => window.removeEventListener('cg:data-source-change', syncMode);
-  }, []);
-
-  const displayedEnvironment = isLive
-    ? settings?.general?.defaultEnvironment || null
-    : currentEnvironment;
+  const displayedEnvironment = settings?.general?.defaultEnvironment || null;
 
   const isBackendHealthy = !readyError && ready?.database === 'mongodb_connected';
-  const isBackendMemoryFallback = !readyError && ready?.database === 'memory_fallback_active';
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -72,12 +39,6 @@ export const Topbar: React.FC<TopbarProps> = ({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
-
-  const handleToggleMode = (live: boolean) => {
-    setDataSourceMode(live ? 'live' : 'demo');
-    setIsLive(live);
-    setUserMenuOpen(false);
-  };
 
   const handleLogout = () => {
     setUserMenuOpen(false);
@@ -109,7 +70,7 @@ export const Topbar: React.FC<TopbarProps> = ({
         <Breadcrumbs />
       </div>
 
-      {/* Right side: Global Search, Live/Demo Pill, Quick Simulation Demo Controls, Env indicator, Notifications, Profile */}
+      {/* Right side: Global Search, API status, Environment, Notifications, Profile */}
       <div className="flex items-center gap-2 sm:gap-3">
         {/* Command Palette / Search Trigger Button */}
         <button
@@ -125,80 +86,10 @@ export const Topbar: React.FC<TopbarProps> = ({
           </kbd>
         </button>
 
-        {/* Live / Demo Mode Badge Toggle */}
-        <button
-          onClick={() => handleToggleMode(!isLive)}
-          className={cn(
-            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-medium border transition-colors cursor-pointer',
-            isLive
-              ? readyError
-                ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
-                : isBackendMemoryFallback
-                  ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-              : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-          )}
-          title={
-            isLive
-              ? readyError
-                ? `Live API Mode (Backend unavailable: ${readyError.message}). Click to switch.`
-                : isBackendHealthy
-                  ? 'Live API Mode (Backend & MongoDB connected). Click to switch.'
-                  : isBackendMemoryFallback
-                    ? 'Live API Mode (Backend running in memory fallback). Click to switch.'
-                    : 'Live API Mode. Click to switch.'
-              : 'In-Memory Demo Simulation Mode. Click to switch.'
-          }
-        >
-          <span
-            className={cn(
-              'w-2 h-2 rounded-full',
-              isLive
-                ? readyError
-                  ? 'bg-rose-500'
-                  : isBackendMemoryFallback
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-500 animate-pulse'
-                : 'bg-amber-500'
-            )}
-          />
-          <span className="hidden sm:inline">
-            {isLive
-              ? readyError
-                ? 'Live API (Offline)'
-                : isBackendMemoryFallback
-                  ? 'Live API (Mem)'
-                  : 'Live API'
-              : 'Demo Mode'}
-          </span>
-        </button>
-
-        {/* Demo Scenario Controller Button in Topbar (strictly Demo Mode only) */}
-        {!isLive && (
-          <div className="flex items-center gap-1.5">
-            {!isSimulatingFailure ? (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => simulateFailure('dep-checkout-284')}
-                className="text-amber-700 bg-amber-50/70 border-amber-300 hover:bg-amber-100 font-mono text-[11px]"
-                icon={<Flame size={12} className="text-amber-600" />}
-              >
-                Simulate Failure
-              </Button>
-            ) : (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={resetSimulationDemo}
-                className="text-slate-700 bg-slate-100 border-slate-300 hover:bg-slate-200 font-mono text-[11px]"
-                icon={<RefreshCw size={12} className="text-slate-500" />}
-              >
-                Reset Demo
-              </Button>
-            )}
-          </div>
-        )}
+        <span className={cn('inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-medium border', readyError ? 'bg-rose-50 text-rose-800 border-rose-200' : isBackendHealthy ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200')} title={readyError?.message || (isBackendHealthy ? 'API and MongoDB connected' : readyLoading ? 'Checking API and MongoDB' : 'API or MongoDB unavailable')}>
+          <span className={cn('w-2 h-2 rounded-full', readyError ? 'bg-rose-500' : isBackendHealthy ? 'bg-emerald-500' : 'bg-amber-500')} />
+          <span className="hidden sm:inline">{readyError ? 'API Offline' : isBackendHealthy ? 'MongoDB Connected' : readyLoading ? 'Checking API' : 'Storage Unavailable'}</span>
+        </span>
 
         {/* Environment Indicator */}
         {displayedEnvironment && (
@@ -254,49 +145,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                 )}
               </div>
 
-              {/* Data Source Mode Switcher */}
-              <div className="px-4 py-2 text-xs space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider font-mono">
-                  Data Source Mode
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  <button
-                    onClick={() => handleToggleMode(true)}
-                    className={cn(
-                      'flex items-center justify-center gap-1.5 py-1 px-2 rounded text-[11px] font-medium border transition-colors cursor-pointer',
-                      isLive
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    )}
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    Live API
-                  </button>
-                  <button
-                    onClick={() => handleToggleMode(false)}
-                    className={cn(
-                      'flex items-center justify-center gap-1.5 py-1 px-2 rounded text-[11px] font-medium border transition-colors cursor-pointer',
-                      !isLive
-                        ? 'bg-amber-50 text-amber-800 border-amber-300 font-semibold'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    )}
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                    Demo Mode
-                  </button>
-                </div>
-                <p className="text-[10px] text-slate-400 font-mono">
-                  {!isLive
-                    ? 'Offline simulation context'
-                    : readyLoading
-                      ? 'Checking backend readiness...'
-                      : readyError
-                        ? 'Backend API unavailable'
-                        : isBackendHealthy
-                          ? 'Backend API & MongoDB connected'
-                          : 'Backend API (memory fallback)'}
-                </p>
-              </div>
+              <div className="px-4 py-2 text-[10px] text-slate-400 font-mono">{readyLoading ? 'Checking API and storage...' : readyError ? 'API unavailable' : isBackendHealthy ? 'API and MongoDB connected' : 'Storage unavailable'}</div>
 
               {/* Navigation Links */}
               <div className="py-1">

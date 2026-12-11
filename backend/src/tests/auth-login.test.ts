@@ -208,7 +208,7 @@ describe('Authentication, Login Flow & Seeding Integrity', () => {
     const emails = db.users.map((u) => u.email.toLowerCase());
     assert.equal(new Set(emails).size, emails.length, 'Demo users must not contain duplicates');
 
-    // Explicit ENABLE_DEMO_SEED=true in development populates demo users
+    // An explicit demo flag is parsed in development, but normal runtime never auto-seeds demo users.
     const devScript = `
       import { config } from './src/config/env.js';
       import { db } from './src/db/index.js';
@@ -225,7 +225,7 @@ describe('Authentication, Login Flow & Seeding Integrity', () => {
     });
     const devParsed = JSON.parse(devOut.trim().split(/\r?\n/).pop()!);
     assert.equal(devParsed.enableDemoSeed, true);
-    assert.equal(devParsed.usersCount, 6);
+    assert.equal(devParsed.usersCount, 0);
 
     // Explicit NODE_ENV=production without ENABLE_DEMO_SEED must not inherit dev .env ENABLE_DEMO_SEED
     const prodEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', CG_TEST_MODE: 'false' };

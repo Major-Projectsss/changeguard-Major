@@ -265,9 +265,12 @@ export interface WebhookDeliveryRecord {
 
 // --- Audit Events Domain Models ---
 export type AuditActionType =
+  | 'DEPENDENCY_APPROVED'
+  | 'DEPENDENCY_REJECTED'
   | 'DEPLOYMENT_STARTED'
   | 'DEPLOYMENT_PROMOTED'
   | 'DEPLOYMENT_PAUSED'
+  | 'DEPLOYMENT_ABORTED'
   | 'DEPLOYMENT_BLOCKED'
   | 'ROLLBACK_EXECUTED'
   | 'POLICY_CREATED'
@@ -301,7 +304,7 @@ export interface AuditEvent {
   action: AuditActionType;
   actionTitle: string;
   resource: {
-    type: 'SERVICE' | 'DEPLOYMENT' | 'CHANGE' | 'POLICY' | 'INTEGRATION' | 'USER' | 'SETTING' | 'WEBHOOK';
+    type: 'SERVICE' | 'DEPENDENCY' | 'DEPLOYMENT' | 'CHANGE' | 'POLICY' | 'INTEGRATION' | 'USER' | 'SETTING' | 'WEBHOOK';
     id: string;
     name: string;
   };
@@ -321,7 +324,8 @@ export type DeploymentStatus =
   | 'ROLLING_BACK'
   | 'ROLLED_BACK'
   | 'FAILED'
-  | 'ABORTED';
+  | 'ABORTED'
+  | 'ABORTING';
 
 export type RolloutStrategy = 'CANARY' | 'BLUE_GREEN' | 'ROLLING' | 'STAGED';
 
@@ -332,7 +336,7 @@ export interface VerificationSignal {
   metricKey: string;
   operator: '<' | '>' | '<=' | '>=';
   threshold: number;
-  currentValue: number;
+  currentValue: number | null;
   unit: string;
   status: 'PASSED' | 'WARNING' | 'FAILED';
   evaluatedAt: string;
@@ -354,9 +358,9 @@ export interface LiveTelemetrySnapshot {
   errorRate: number; // %
   p95Latency: number; // ms
   requestsPerMinute: number;
-  cpuUtilization: number; // %
-  memoryUtilization: number; // %
-  canaryTrafficPercentage: number; // %
+  cpuUtilization?: number; // %
+  memoryUtilization?: number; // %
+  canaryTrafficPercentage: number | null; // null when no traffic router exposes a real value
 }
 
 export interface Deployment {
@@ -374,27 +378,39 @@ export interface Deployment {
     level: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   };
   strategy: RolloutStrategy;
-  currentTrafficPercentage: number; // 0-100
-  targetTrafficPercentage: number;
+  currentTrafficPercentage: number | null; // null when real traffic routing is unavailable
+  targetTrafficPercentage: number | null;
   stages: number[]; // [5, 25, 50, 100]
   currentStageIndex: number;
-  health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL';
+  health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL' | 'UNKNOWN';
   changeId: string;
   changeTitle: string;
   changeAuthor: string;
   repository: string;
   commitHash: string;
+  rolloutName?: string;
+  rolloutNamespace?: string;
+  containerImage?: string;
+  stableServiceName?: string;
+  previousImage?: string;
+  rolloutPhase?: string;
+  stableRevision?: string | null;
+  canaryRevision?: string | null;
+  progressionMode?: 'REPLICA_BASED' | 'TRAFFIC_ROUTED';
+  replicas?: { desired: number | null; current: number | null; updated: number | null; ready: number | null; available: number | null };
+  providerStatus?: 'LIVE_VERIFIED' | 'TEST_ONLY' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
+  telemetryStatus?: 'LIVE_VERIFIED' | 'SIMULATED' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
   startedAt: string;
   updatedAt: string;
   completedAt?: string;
   pausedReason?: string;
   rollbackReason?: string;
   currentTelemetry: {
-    errorRate: number;
-    p95Latency: number;
-    requestsPerMinute: number;
-    cpuUtilization: number;
-    memoryUtilization: number;
+    errorRate: number | null;
+    p95Latency: number | null;
+    requestsPerMinute: number | null;
+    cpuUtilization?: number | null;
+    memoryUtilization?: number | null;
   };
   telemetryHistory: LiveTelemetrySnapshot[];
   signals: VerificationSignal[];
@@ -480,13 +496,16 @@ export interface Service {
   incidentsCount: number;
   lastDeploymentAt: string;
   lastDeploymentVersion: string;
-  telemetry: {
+  telemetry?: {
     errorRate: number;
     p95Latency: number;
     requestsPerSecond: number;
-    cpuPercentage: number;
-    memoryPercentage: number;
+    cpuPercentage?: number;
+    memoryPercentage?: number;
   };
+  telemetrySource?: 'LIVE_VERIFIED' | 'SIMULATED' | 'UNAVAILABLE_UNCONFIGURED' | 'UNAVAILABLE_ERROR';
+  telemetryCapturedAt?: string;
+  telemetryMessage?: string;
   dependencies: ServiceDependencyNode[];
   dependents: ServiceDependencyNode[];
   tags: string[];
@@ -496,19 +515,28 @@ export interface Service {
 export interface ImpactGraphNode {
   id: string;
   name: string;
-  type: 'SERVICE' | 'DATABASE' | 'QUEUE' | 'API_GATEWAY' | 'CACHE' | 'THIRD_PARTY';
-  tier: 'TIER_1' | 'TIER_2' | 'TIER_3';
-  health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL';
+  type: 'SERVICE' | 'DATABASE' | 'QUEUE' | 'API_GATEWAY' | 'CACHE' | 'THIRD_PARTY' | 'PULL_REQUEST' | 'FILE' | 'DEPLOYMENT' | 'INCIDENT';
+  tier: 'TIER_1' | 'TIER_2' | 'TIER_3' | 'UNKNOWN';
+  health: 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'CRITICAL' | 'UNKNOWN';
   currentErrorRate: string;
-  blastRadiusScore: number;
+  blastRadiusScore: number | null;
   environment: string;
+  url?: string;
+  repository?: string;
+  number?: number;
+  status?: string;
+  author?: string;
+  riskScore?: number;
+  changeId?: string;
+  serviceId?: string;
+  filePath?: string;
 }
 
 export interface ImpactGraphEdge {
   id: string;
   source: string;
   target: string;
-  type: 'SERVICE' | 'DATABASE' | 'QUEUE' | 'API_GATEWAY' | 'CACHE' | 'THIRD_PARTY';
+  type: 'SERVICE' | 'DATABASE' | 'QUEUE' | 'API_GATEWAY' | 'CACHE' | 'THIRD_PARTY' | 'PULL_REQUEST' | 'FILE' | 'DEPLOYMENT' | 'INCIDENT';
   protocol: string;
 }
 
@@ -519,7 +547,7 @@ export interface ImpactGraphResponse {
     totalServices: number;
     tier1Services: number;
     criticalDatabases: number;
-    healthyPercentage: number;
+    healthyPercentage: number | null;
   };
 }
 

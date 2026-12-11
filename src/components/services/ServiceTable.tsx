@@ -10,6 +10,8 @@ interface ServiceTableProps {
   services: Service[];
 }
 
+const serviceRiskLevels: readonly unknown[] = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+
 export const ServiceTable: React.FC<ServiceTableProps> = ({ services }) => {
   return (
     <div className="bg-white border border-slate-200/80 rounded-card shadow-card overflow-hidden">
@@ -71,7 +73,13 @@ export const ServiceTable: React.FC<ServiceTableProps> = ({ services }) => {
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap">
-                  <RiskBadge level={srv.currentRisk} score={srv.riskScore} size="sm" />
+                  {serviceRiskLevels.includes(srv.currentRisk) ? (
+                    <RiskBadge level={srv.currentRisk} score={srv.riskScore} size="sm" />
+                  ) : (
+                    <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] tracking-wide text-slate-500">
+                      Unknown
+                    </span>
+                  )}
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap font-mono text-slate-700">
@@ -87,7 +95,7 @@ export const ServiceTable: React.FC<ServiceTableProps> = ({ services }) => {
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap text-slate-600">
-                  {srv.owner.team}
+                  {srv.owner?.team ?? '—'}
                 </td>
 
                 <td className="py-3.5 px-3 whitespace-nowrap font-mono text-[11px] text-slate-500">

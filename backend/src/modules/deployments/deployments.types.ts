@@ -12,6 +12,12 @@ export interface CreateDeploymentBody {
   changeAuthor: string;
   repository: string;
   commitHash: string;
+  image?: string;
+  previousImage?: string;
+  stableServiceName?: string;
+  replicas?: number;
+  containerName?: string;
+  port?: number;
   dryRun?: boolean;
 }
 

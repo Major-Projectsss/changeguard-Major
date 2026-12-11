@@ -8,7 +8,17 @@ export class ServicesService {
     orgId: string,
     filters?: ListServicesQuery
   ): Promise<ServiceRecord[]> {
-    return ServicesRepository.list(orgId, filters);
+    const services = await ServicesRepository.list(orgId, filters);
+    return Promise.all(services.map(async service => {
+      const resolved = await prometheusClient.resolveTelemetry(orgId, service.id, service.name);
+      if (resolved.source === 'LIVE_VERIFIED' && resolved.telemetry) {
+        return { ...service, telemetry: { ...service.telemetry, errorRate: resolved.telemetry.errorRate,
+          p95Latency: resolved.telemetry.p95Latency, requestsPerSecond: resolved.telemetry.requestsPerMinute / 60,
+          cpuPercentage: resolved.telemetry.cpuUtilization, memoryPercentage: resolved.telemetry.memoryUtilization },
+          telemetrySource: resolved.source, telemetryCapturedAt: resolved.telemetry.capturedAt };
+      }
+      return { ...service, telemetry: undefined, telemetrySource: resolved.source, telemetryMessage: resolved.message };
+    }));
   }
 
   public static async getServiceById(id: string, orgId?: string): Promise<ServiceRecord> {
@@ -16,7 +26,14 @@ export class ServicesService {
     if (!service) {
       throw AppError.notFound(`Service ${id} in catalog`);
     }
-    return service;
+    const resolved = await prometheusClient.resolveTelemetry(orgId || '', service.id, service.name);
+    if (resolved.source === 'LIVE_VERIFIED' && resolved.telemetry) {
+      return { ...service, telemetry: { ...service.telemetry, errorRate: resolved.telemetry.errorRate,
+        p95Latency: resolved.telemetry.p95Latency, requestsPerSecond: resolved.telemetry.requestsPerMinute / 60,
+        cpuPercentage: resolved.telemetry.cpuUtilization, memoryPercentage: resolved.telemetry.memoryUtilization },
+        telemetrySource: resolved.source, telemetryCapturedAt: resolved.telemetry.capturedAt };
+    }
+    return { ...service, telemetry: undefined, telemetrySource: resolved.source, telemetryMessage: resolved.message };
   }
 
   public static async syncServices(orgId: string) {
@@ -40,6 +57,7 @@ export class ServicesService {
         }
 
         service.health = health;
+        service.telemetry = service.telemetry || { errorRate: 0, p95Latency: 0, requestsPerSecond: 0, cpuPercentage: 0, memoryPercentage: 0 };
         service.telemetry.errorRate = telemetry.errorRate;
         service.telemetry.p95Latency = telemetry.p95Latency;
         service.telemetry.cpuPercentage = telemetry.cpuUtilization;

@@ -3,12 +3,23 @@ import { AppError } from '../../errors/AppError.js';
 import { AuditWriter } from '../../services/auditWriter.js';
 import { githubAppClient } from '../../services/githubAppClient.js';
 import { prometheusClient } from '../../services/prometheusClient.js';
+import { argoClient } from '../../services/argoClient.js';
 import { IntegrationsRepository } from './integrations.repository.js';
 import { IntegrationItem, TestIntegrationResult } from './integrations.types.js';
 
 export class IntegrationsService {
   public static async listIntegrations(orgId: string): Promise<IntegrationItem[]> {
-    return IntegrationsRepository.list(orgId);
+    const integrations = await IntegrationsRepository.list(orgId);
+    return Promise.all(integrations.map(async integration => {
+      try {
+        const result = await this.testIntegration(integration.id, orgId);
+        return { ...integration, connectionHealth: result.mode || result.status,
+          healthMessage: result.message, healthCheckedAt: new Date().toISOString() };
+      } catch (error) {
+        return { ...integration, connectionHealth: 'UNAVAILABLE_ERROR',
+          healthMessage: (error as Error).message, healthCheckedAt: new Date().toISOString() };
+      }
+    }));
   }
 
   public static async updateIntegration(
@@ -107,6 +118,17 @@ export class IntegrationsService {
         latencyMs: res.latencyMs,
         mode: res.connected ? 'LIVE_VERIFIED' : 'UNAVAILABLE_UNCONFIGURED',
         message: res.message,
+      };
+    }
+
+    if (integration.category === 'PROGRESSIVE_DELIVERY' || integration.category === 'CONTAINER_ORCHESTRATION') {
+      const result = await argoClient.verifyConnection();
+      return {
+        connected: result.connected,
+        status: result.connected ? 'CONNECTED' : 'ERROR',
+        latencyMs: 0,
+        mode: result.mode,
+        message: result.message,
       };
     }
 

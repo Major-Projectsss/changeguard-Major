@@ -22,6 +22,16 @@ export const dependencyDiscoveryRoutes: FastifyPluginAsync = async (fastify) => 
         },
         DependencyDiscoveryController.list as any
     );
+    fastify.post(
+        '/api/v1/dependency-discovery/scan',
+        {
+            preHandler: [
+                authenticate,
+                requireRole(dependencyReviewRoles),
+            ],
+        },
+        DependencyDiscoveryController.scan as any
+    );
 
     fastify.post(
         '/api/v1/dependency-discovery/:id/approve',

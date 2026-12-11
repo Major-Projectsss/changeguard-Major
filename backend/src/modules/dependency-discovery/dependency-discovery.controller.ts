@@ -3,6 +3,26 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { DependencyDiscoveryService } from './dependency-discovery.service.js';
 
 export class DependencyDiscoveryController {
+  static async scan(
+    request: FastifyRequest<{
+      Body: {
+        serviceId: string;
+      };
+    }>,
+    reply: FastifyReply
+  ) {
+    const { serviceId } = request.body;
+
+    if (!serviceId?.trim()) {
+      return reply.status(400).send({
+        message: 'serviceId is required',
+      });
+    }
+
+    // Repository path must come from the registered service.
+    // Do not accept an arbitrary filesystem path from the frontend.
+  }
+  
   static async list(
     request: FastifyRequest<{
       Querystring: {

@@ -55,4 +55,6 @@ tmp/
 
 # GitHub App private keys and credentials
 *.pem
+*.key
 backend/secrets/
+secrets/

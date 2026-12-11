@@ -3,7 +3,7 @@ import { db } from '../../db/index.js';
 import { AppError } from '../../errors/AppError.js';
 import { AuditWriter } from '../../services/auditWriter.js';
 import { PolicyEngine } from '../../services/policyEngine.js';
-import { RiskScoringEngine } from '../../services/riskScorer.js';
+import { RiskScoringEngine, isSecuritySensitiveChange, } from '../../services/riskScorer.js';
 import { ChangesRepository } from './changes.repository.js';
 import { AnalyzeChangeBody, ChangeRecord, ListChangesQuery } from './changes.types.js';
 
@@ -71,9 +71,7 @@ export class ChangesService {
     ]);
 
     const prNumber = Math.floor(2000 + Math.random() * 8000);
-    const isSecuritySensitive = files.some((f) =>
-      /\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(f.filename)
-    );
+    const isSecuritySensitive = isSecuritySensitiveChange(files);
     const hasDbMigration =
       files.some((f) => /\.sql$|\/migrations\//i.test(f.filename)) || Boolean(sqlContent);
     const totalLineChurn = files.reduce((s, f) => s + f.additions + f.deletions, 0);

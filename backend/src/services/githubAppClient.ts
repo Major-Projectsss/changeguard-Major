@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { config } from '../config/env.js';
 import { AppError } from '../errors/AppError.js';
 import { SqlHazardDetector } from './sqlHazardDetector.js';
+import { isSecuritySensitiveChange } from './riskScorer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -183,7 +184,14 @@ export function parseGitHubPatchToDiffFile(file: GitHubChangedFile): ParsedDiffF
     }
   }
 
-  if (/\b(auth|secrets|cert|ssl|crypto|token|jwt|rbac|credentials)\b/i.test(file.filename)) {
+  if (
+    isSecuritySensitiveChange([
+      {
+        filename: file.filename,
+        status: file.status,
+      },
+    ])
+  ) {
     riskHighlights.push('Security/Auth sensitive path modified');
   }
 
@@ -226,7 +234,7 @@ export class GitHubAppClient {
       '';
     const hasKey = Boolean(
       (config.githubAppPrivateKey || process.env.GITHUB_APP_PRIVATE_KEY || '').trim() ||
-        (config.githubAppPrivateKeyPath || process.env.GITHUB_APP_PRIVATE_KEY_PATH || '').trim()
+      (config.githubAppPrivateKeyPath || process.env.GITHUB_APP_PRIVATE_KEY_PATH || '').trim()
     );
     return Boolean(appId && installId && hasKey);
   }
@@ -258,9 +266,9 @@ export class GitHubAppClient {
     const candidates = path.isAbsolute(rawPath)
       ? [rawPath]
       : [
-          path.resolve(backendRootDir, rawPath),
-          path.resolve(process.cwd(), rawPath),
-        ];
+        path.resolve(backendRootDir, rawPath),
+        path.resolve(process.cwd(), rawPath),
+      ];
 
     const existingPath = candidates.find((p) => fs.existsSync(p));
     if (!existingPath) {

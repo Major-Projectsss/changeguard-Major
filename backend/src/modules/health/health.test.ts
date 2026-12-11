@@ -9,4 +9,9 @@ describe('Health Module Unit Tests', () => {
     assert.equal(health.version, '1.0.0');
     assert.ok(health.uptimeSeconds >= 0);
   });
+
+  test('HealthService.getHealth returns a valid ISO timestamp', () => {
+    const health = HealthService.getHealth();
+    assert.ok(!Number.isNaN(Date.parse(health.timestamp)));
+  });
 });
